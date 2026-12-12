@@ -1,0 +1,232 @@
+use super::*;
+use anyhow::{Result, ensure};
+use std::time::Duration;
+
+pub(super) fn stamp(at: i64) -> String {
+    let dt =
+        time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let dt = dt.to_offset(time::UtcOffset::local_offset_at(dt).unwrap_or(time::UtcOffset::UTC));
+    format!(
+        "{} {}  ·  {:02}:{:02}",
+        dt.day(),
+        &dt.month().to_string()[..3],
+        dt.hour(),
+        dt.minute()
+    )
+}
+
+impl Oncilla {
+    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&self.draft, window, |s, _, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { shift: false, .. }) {
+                s.submit(w, cx);
+            }
+        })
+        .detach();
+        self.home(self.active, window, cx);
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                if view
+                    .update(cx, |s, cx| {
+                        let result = s.tick(cx);
+                        if let Err(e) = result {
+                            s.alert = Some(e.to_string());
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    fn tick(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if !self.pending.is_empty() {
+            return Ok(());
+        }
+        if let Some((task, bot, text)) = self.db.next(store::now())? {
+            let profile = self
+                .bots
+                .iter()
+                .find(|b| b.id == bot)
+                .ok_or_else(|| anyhow::anyhow!("Unknown bot"))?
+                .clone();
+            if self.db.remove(bot, task)? {
+                self.db
+                    .append(bot, None, "event", "Scheduled task started")?;
+                self.launch(profile, None, &text, true, cx)?;
+                self.refresh(cx);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn bot(&self) -> &Bot {
+        &self.bots[self.active]
+    }
+    pub(super) fn home(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.active = ix;
+        let latest = self
+            .db
+            .recent(self.bot().id, None, "history")
+            .map(|v| v.first().map(|r| r.id));
+        match latest {
+            Ok(id) => self.open_chat(id, w, cx),
+            Err(e) => self.alert = Some(e.to_string()),
+        }
+    }
+    pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+        self.chat_id = id;
+        self.mode = Mode::Chat;
+        self.skill = None;
+        self.peer = None;
+        self.menu = false;
+        self.alert = None;
+        self.panel = None;
+        self.draft
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        self.refresh(cx);
+        self.scroll.scroll_to_bottom();
+    }
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let bot = self.bot().id;
+        let result = (|| -> Result<()> {
+            self.messages = self.db.recent(bot, self.chat_id, "chat")?;
+            if let Some(p) = self.panel {
+                self.items = match p.list() {
+                    Some(kind) => self.db.recent(bot, None, kind)?,
+                    None => vec![],
+                };
+                if p == Panel::Activity {
+                    self.tasks = self.db.recent(bot, None, "tasks")?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.alert = Some(e.to_string());
+        }
+        cx.notify()
+    }
+    pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let text = self.draft.read(cx).value();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.alert = None;
+        match self.launch(self.bot().clone(), self.chat_id, text.trim(), false, cx) {
+            Ok(()) => {
+                self.draft
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+                self.peer = None;
+                self.menu = false;
+                self.refresh(cx);
+                self.scroll.scroll_to_bottom();
+            }
+            Err(e) => {
+                self.alert = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+    fn launch(
+        &mut self,
+        bot: Bot,
+        chat: Option<i64>,
+        text: &str,
+        scheduled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let id = bot.id;
+        ensure!(
+            !self.pending.contains(&id) && self.pending.len() < 4,
+            "Wait for the current reply."
+        );
+        let mode = if scheduled { Mode::Chat } else { self.mode };
+        ensure!(
+            mode != Mode::Research || bot.search,
+            "Enable Brave Search in Settings for Deep research."
+        );
+        let thread = self.db.send(id, chat, text)?;
+        let turn = engine::Turn {
+            bot,
+            mode,
+            history: self.db.recent(id, Some(thread), "chat")?,
+            memory: self.db.recent(id, None, "memory")?,
+            skill: if scheduled {
+                None
+            } else {
+                self.skill.map(|i| SKILLS[i].1)
+            },
+            peer: if scheduled {
+                None
+            } else {
+                self.peer.map(|i| self.bots[i].clone())
+            },
+        };
+        if !scheduled {
+            self.chat_id = Some(thread);
+        }
+        self.pending.insert(id);
+        let (tx, rx) = async_channel::unbounded();
+        cx.background_spawn(async move {
+            let result = turn.run(|kind, msg| {
+                let _ = tx.try_send((kind.to_owned(), msg.to_owned()));
+            });
+            let _ = tx.try_send(match result {
+                Ok(text) => ("assistant".to_owned(), text),
+                Err(err) => ("error".to_owned(), err.to_string()),
+            });
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            while let Ok((kind, text)) = rx.recv().await {
+                if view
+                    .update(cx, |s, cx| {
+                        if let Err(e) = s.db.append(id, Some(thread), &kind, &text) {
+                            s.alert = Some(e.to_string());
+                        }
+                        if s.bot().id == id {
+                            s.refresh(cx);
+                            if s.chat_id == Some(thread) {
+                                s.scroll.scroll_to_bottom();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = view.update(cx, |s, cx| {
+                s.pending.remove(&id);
+                cx.notify()
+            });
+        })
+        .detach();
+        Ok(())
+    }
+    pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {
+        let id = self.bot().id;
+        if !self.pending.insert(id) {
+            return;
+        }
+        let task = cx.background_spawn(async move { engine::inspect(id == 1, true) });
+        cx.spawn(async move |view, cx| {
+            let status = task.await.unwrap_or_else(|e| e.to_string());
+            let _ = view.update(cx, |s, cx| {
+                s.pending.remove(&id);
+                if let Err(e) = s.db.append(id, None, "event", &status) {
+                    s.alert = Some(e.to_string());
+                }
+                s.refresh(cx)
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

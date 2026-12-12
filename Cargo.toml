@@ -7,6 +7,7 @@ default-run = "oncilla"
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
 gpui-kit = "0.13"
 rquickjs = "0.15"
 rusqlite = { version = "0.44", features = ["bundled"] }

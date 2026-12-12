@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
+mod engine;
+mod panels;
 mod plugins;
+mod session;
+use panels::Panel;
+const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 mod store;
 use gpui_kit::{
     assets::IconName as I,
     component::{
         Icon, Theme, ThemeMode,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
     },
     prelude::FluentBuilder as _,
     *,
@@ -57,6 +62,8 @@ impl Bot {
         let (color, glyph) = match self.avatar {
             0 => (MINT, mark(n * 0.68)),
             1 => (0xbcb3ff, icon(I::Telescope, n * 0.59)),
+            3 => (0x96ccff, icon(I::Globe, n * 0.58)),
+            4 => (0xf9aacb, icon(I::GraduationCap, n * 0.58)),
             _ => (0xffc69d, icon(I::Feather, n * 0.58)),
         };
         row()
@@ -99,25 +106,62 @@ struct Oncilla {
     bots: Vec<Bot>,
     active: usize,
     sidebar: bool,
-    activity: bool,
+    panel: Option<Panel>,
+    edit: Bot,
+    fields: Vec<Entity<InputState>>,
+    confirm: Option<i64>,
+    compact: bool,
+    wide: bool,
+    times: bool,
+    messages: Vec<store::Entry>,
+    items: Vec<store::Entry>,
+    tasks: Vec<store::Entry>,
+    chat_id: Option<i64>,
+    skill: Option<usize>,
+    peer: Option<usize>,
+    pending: std::collections::HashSet<i64>,
+    scroll: ScrollHandle,
     mode: Mode,
     draft: Entity<InputState>,
 }
 impl Oncilla {
     fn new(db: Store, bots: Vec<Bot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft = cx.new(|cx| InputState::new(window, cx).placeholder("Ask anything…"));
+        let draft = cx.new(|cx| InputState::new(window, cx).placeholder("Message…"));
+        let pref = |key, default| {
+            db.pref(key)
+                .ok()
+                .flatten()
+                .map(|x| x != 0)
+                .unwrap_or(default)
+        };
         let mut app = Self {
+            sidebar: pref("Show sidebar", true),
+            compact: pref("Compact spacing", false),
+            wide: pref("Wide conversation", false),
+            times: pref("Show timestamps", true),
+            panel: None,
+            edit: bots[0].clone(),
+            fields: vec![],
+            confirm: None,
+            messages: vec![],
+            items: vec![],
+            tasks: vec![],
+            chat_id: None,
+            skill: None,
+            peer: None,
+            pending: Default::default(),
+            scroll: ScrollHandle::new(),
             db,
             suggestions: vec![],
             menu: false,
             alert: None,
             bots,
             active: 0,
-            sidebar: true,
-            activity: false,
+
             mode: Mode::Chat,
             draft,
         };
+        app.start(window, cx);
         app.reload(cx);
         app
     }
@@ -137,6 +181,9 @@ impl Oncilla {
     }
     fn toggle_sidebar(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = !self.sidebar;
+        if let Err(e) = self.db.set_pref("Show sidebar", u32::from(self.sidebar)) {
+            self.alert = Some(e.to_string())
+        }
         cx.notify()
     }
     fn nav(&self, cx: &mut Context<Self>) -> Div {
@@ -179,6 +226,7 @@ impl Oncilla {
                     .child(section("Bots"))
                     .child(
                         button("add")
+                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Create, w, cx)))
                             .px_2()
                             .text_color(rgb(SOFT))
                             .child(icon(I::Plus, 16.)),
@@ -193,8 +241,8 @@ impl Oncilla {
                         .when(self.active == ix, |s| s.bg(rgb(0x25282a)))
                         .child(bot.avatar(26.))
                         .child(div().truncate().child(bot.name.clone()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.active = ix;
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.home(ix, w, cx);
                             cx.notify()
                         }))
                 }),
@@ -203,6 +251,7 @@ impl Oncilla {
             .child(div().mx_2().h(px(1.)).bg(rgb(LINE)).mb_2())
             .child(
                 button("plugins")
+                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Extensions, w, cx)))
                     .justify_start()
                     .gap_3()
                     .h(px(44.))
@@ -216,6 +265,7 @@ impl Oncilla {
             )
             .child(
                 button("settings")
+                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Profile, w, cx)))
                     .justify_start()
                     .gap_3()
                     .h(px(44.))
@@ -249,11 +299,13 @@ impl Oncilla {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
+                            .max_w(px(160.))
+                            .truncate()
                             .child(bot.name.clone()),
                     )
                     .child(
                         icon(
-                            if self.activity {
+                            if self.panel == Some(Panel::Activity) {
                                 I::ChevronUp
                             } else {
                                 I::ChevronDown
@@ -262,8 +314,12 @@ impl Oncilla {
                         )
                         .text_color(rgb(SOFT)),
                     )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.activity = !s.activity;
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.panel == Some(Panel::Activity) {
+                            s.panel = None
+                        } else {
+                            s.show(Panel::Activity, w, cx)
+                        }
                         cx.notify()
                     })),
             )
@@ -273,11 +329,13 @@ impl Oncilla {
                     .justify_end()
                     .child(
                         button("new")
+                            .on_click(cx.listener(|s, _, w, cx| s.open_chat(None, w, cx)))
                             .text_color(rgb(SOFT))
                             .child(icon(I::SquarePen, 18.)),
                     )
                     .child(
                         button("layout")
+                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx)))
                             .text_color(rgb(SOFT))
                             .child(icon(I::SlidersHorizontal, 18.)),
                     ),
@@ -287,11 +345,11 @@ impl Oncilla {
         col()
             .w_full()
             .bg(rgb(TILE))
-            .rounded(px(22.))
+            .rounded(px(18.))
             .border_1()
             .border_color(rgb(0x393b40))
             .p_3()
-            .gap_4()
+            .gap_2()
             .child(
                 div()
                     .px_1()
@@ -302,6 +360,7 @@ impl Oncilla {
                     .gap_1()
                     .child(
                         button("skills")
+                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Skills, w, cx)))
                             .w(px(35.))
                             .px_0()
                             .text_color(rgb(0xc7c9ce))
@@ -327,6 +386,7 @@ impl Oncilla {
                     .child(fill())
                     .child(
                         button("send")
+                            .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))
                             .rounded_full()
                             .size(px(36.))
                             .px_0()
@@ -363,13 +423,16 @@ impl Oncilla {
                     }),
             );
         }
-        strip.children(
+        strip
+    }
+    fn suggestion_list(&self, cx: &mut Context<Self>) -> Div {
+        col().gap_2().children(
             self.suggestions
                 .iter()
-                .take(3)
+                .take(12)
                 .enumerate()
                 .map(|(i, item)| {
-                    let glyph = [I::Scale, I::CalendarDays, I::PenLine][i];
+                    let glyph = [I::Scale, I::CalendarDays, I::PenLine][i % 3];
                     button(("suggestion", i))
                         .border_1()
                         .border_color(rgb(LINE))
@@ -380,6 +443,8 @@ impl Oncilla {
                         .child(div().max_w(px(165.)).truncate().child(item.label.clone()))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if let Some(item) = s.suggestions.get(i) {
+                                s.panel = None;
+                                cx.notify();
                                 s.draft.update(cx, |d, cx| {
                                     d.set_value(item.prompt.clone(), w, cx);
                                     d.focus(w, cx)
@@ -390,52 +455,132 @@ impl Oncilla {
         )
     }
     fn chat(&self, cx: &mut Context<Self>) -> Div {
+        let width = if self.wide { 1200. } else { 800. };
+        let bot = self.bot();
         col()
             .flex_1()
             .min_w_0()
             .h_full()
+            .px_5()
+            .pb_5()
             .items_center()
-            .px_6()
-            .child(fill())
+            .gap_3()
             .child(
                 col()
+                    .id("messages")
+                    .track_scroll(&self.scroll)
                     .w_full()
-                    .max_w(px(698.))
-                    .items_center()
-                    .gap_7()
-                    .child(
-                        div()
-                            .text_size(px(32.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(match self.mode {
-                                Mode::Study => "What would you like to learn?",
-                                Mode::Research => "What should we research?",
-                                _ => "What’s on your mind?",
-                            }),
-                    )
-                    .child(self.composer(cx))
-                    .child(self.options(cx)),
+                    .max_w(px(width))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(px(if self.compact { 8. } else { 20. }))
+                    .py_3()
+                    .children(self.messages.iter().map(|entry| {
+                        let user = entry.kind == "user";
+                        row()
+                            .w_full()
+                            .items_start()
+                            .gap_3()
+                            .when(user, |d| d.justify_end())
+                            .when(!user, |d| d.child(bot.avatar(30.)))
+                            .child(
+                                col()
+                                    .max_w(relative(0.84))
+                                    .gap_1()
+                                    .when(user, |d| d.items_end())
+                                    .child(
+                                        row()
+                                            .gap_2()
+                                            .child(div().font_weight(FontWeight::MEDIUM).child(
+                                                if user {
+                                                    "You".to_string()
+                                                } else {
+                                                    bot.name.clone()
+                                                },
+                                            ))
+                                            .when(self.times, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(rgb(SOFT))
+                                                        .child(session::stamp(entry.at)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .when(user, |d| {
+                                                d.rounded_xl().bg(rgb(0x253b34)).px_4().py_2()
+                                            })
+                                            .when(entry.kind == "error", |d| {
+                                                d.text_color(rgb(0xffadab))
+                                            })
+                                            .text_size(px(15.))
+                                            .child(entry.body.clone()),
+                                    ),
+                            )
+                    })),
             )
-            .child(fill())
-            .child(div().h(px(94.)))
+            .when(self.pending.contains(&bot.id), |d| {
+                d.child(section("Working…"))
+            })
+            .when_some(self.alert.clone(), |d, text| {
+                d.child(div().text_color(rgb(0xffadab)).child(text))
+            })
+            .when(self.menu, |d| d.child(self.options(cx)))
+            .when(self.skill.is_some() || self.peer.is_some(), |d| {
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .when_some(self.skill, |d, i| {
+                            d.child(
+                                button("detach")
+                                    .child(SKILLS[i].0)
+                                    .child(icon(I::X, 14.))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.skill = None;
+                                        cx.notify()
+                                    })),
+                            )
+                        })
+                        .when_some(self.peer, |d, i| {
+                            d.child(
+                                button("cancel-peer")
+                                    .child(format!("Ask {}", self.bots[i].name))
+                                    .child(icon(I::X, 14.))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.peer = None;
+                                        cx.notify()
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .child(div().w_full().max_w(px(width)).child(self.composer(cx)))
     }
 }
 impl Render for Oncilla {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         row()
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
-            .when(self.sidebar, |d| d.child(self.nav(cx)))
+            .when(
+                self.sidebar && (self.panel.is_none() || window.viewport_size().width >= px(980.)),
+                |d| d.child(self.nav(cx)),
+            )
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .child(self.header(cx))
-                    .child(row().flex_1().min_h_0().child(self.chat(cx))),
+                    .child(self.chat(cx).min_h_0()),
             )
+            .when_some(self.panel, |d, p| d.child(self.panel_view(p, cx)))
     }
 }
 fn load_starter() -> anyhow::Result<Vec<plugins::Suggestion>> {

@@ -1,0 +1,312 @@
+use super::*;
+use anyhow::{Result, ensure};
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Panel {
+    Activity,
+    Profile,
+    Create,
+    Appearance,
+    Privacy,
+    Extensions,
+    Skills,
+    Memory,
+    Schedule,
+    Delegate,
+}
+impl Panel {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Activity => "Activity",
+            Self::Profile => "Bot settings",
+            Self::Create => "New bot",
+            Self::Appearance => "Appearance",
+            Self::Privacy => "Chat history",
+            Self::Extensions => "Extensions",
+            Self::Skills => "Skills",
+            Self::Memory => "Memory",
+            Self::Schedule => "Schedule a task",
+            Self::Delegate => "Ask another bot",
+        }
+    }
+    pub(super) fn list(self) -> Option<&'static str> {
+        match self {
+            Self::Activity => Some("activity"),
+            Self::Privacy => Some("history"),
+            Self::Memory => Some("memory"),
+            _ => None,
+        }
+    }
+}
+fn hint(s: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(13.))
+        .text_color(rgb(SOFT))
+        .child(s.into())
+}
+fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
+    button(id)
+        .justify_start()
+        .px_0()
+        .child(id)
+        .child(fill())
+        .child(
+            row()
+                .w(px(34.))
+                .h(px(20.))
+                .px(px(3.))
+                .rounded_full()
+                .bg(rgb(if enabled { MINT } else { 0x44464c }))
+                .when(enabled, |r| r.justify_end())
+                .child(
+                    div()
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(rgb(if enabled { BG } else { TEXT })),
+                ),
+        )
+}
+impl Oncilla {
+    pub(super) fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        self.panel = Some(p);
+        self.confirm = None;
+        self.menu = false;
+        self.alert = None;
+        let b = self.bot();
+        let create = p == Panel::Create;
+        self.edit = if create {
+            Bot {
+                id: 0,
+                name: String::new(),
+                rules: String::new(),
+                avatar: 1,
+                model: b.model.clone(),
+                hosted: false,
+                search: false,
+            }
+        } else {
+            b.clone()
+        };
+        let fields = match p {
+            Panel::Profile | Panel::Create => vec![
+                ("Bot name", self.edit.name.as_str()),
+                ("Model ID", self.edit.model.as_str()),
+                ("How should this bot respond?", self.edit.rules.as_str()),
+            ],
+            Panel::Memory => vec![("Remember this…", "")],
+            Panel::Schedule => vec![("What should I do?", ""), ("Delay in minutes", "60")],
+            _ => vec![],
+        };
+        self.fields = fields
+            .into_iter()
+            .map(|(label, value)| {
+                cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .placeholder(label)
+                        .default_value(value.to_owned())
+                })
+            })
+            .collect();
+        self.refresh(cx);
+    }
+    fn apply(&mut self, p: Panel, cx: &mut Context<Self>) -> Result<()> {
+        let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
+        let id = self.bot().id;
+        match p {
+            Panel::Profile | Panel::Create => {
+                self.edit.name = value(0);
+                self.edit.model = value(1);
+                self.edit.rules = value(2);
+                if self.edit.search {
+                    ensure!(
+                        std::env::var("BRAVE_SEARCH_API_KEY").is_ok(),
+                        "Set BRAVE_SEARCH_API_KEY and restart Oncilla."
+                    );
+                }
+                if self.edit.hosted {
+                    ensure!(
+                        std::env::var("ONCILLA_HOSTED_URL").is_ok()
+                            && std::env::var("ONCILLA_API_KEY").is_ok(),
+                        "Set ONCILLA_HOSTED_URL and ONCILLA_API_KEY first."
+                    );
+                }
+                let saved = self.db.save(&self.edit)?;
+                self.bots = self.db.bots()?;
+                if p == Panel::Create {
+                    self.active = self.bots.iter().position(|b| b.id == saved).unwrap_or(0);
+                }
+            }
+            Panel::Memory => {
+                let text = value(0);
+                ensure!(
+                    !text.is_empty() && text.len() <= 1024,
+                    "Enter up to 1 KiB of text."
+                );
+                self.db.append(id, None, "memory", &text)?;
+            }
+            Panel::Schedule => self.db.schedule(id, &value(0), value(1).parse()?)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn link(p: Panel, glyph: I, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(p.title())
+            .justify_start()
+            .px_1()
+            .gap_3()
+            .child(icon(glyph, 16.).text_color(rgb(SOFT)))
+            .child(p.title())
+            .child(fill())
+            .child(icon(I::ChevronRight, 14.).text_color(rgb(SOFT)))
+            .on_click(cx.listener(move |s, _, w, cx| s.show(p, w, cx)))
+    }
+    fn panel_content(&self, p: Panel, cx: &mut Context<Self>) -> Div {
+        let content = col().gap_3();
+        let id = self.bot().id;
+        let save = |label: &'static str, cx: &mut Context<Self>| {
+            button("save")
+                .bg(rgb(TILE))
+                .text_color(rgb(MINT))
+                .child(label)
+                .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, cx) {
+                    Ok(()) => match p {
+                        Panel::Create => s.home(s.active, w, cx),
+                        Panel::Schedule => s.show(Panel::Activity, w, cx),
+                        Panel::Memory => s.show(Panel::Memory, w, cx),
+                        _ => {
+                            s.panel = None;
+                            s.alert = None;
+                            cx.notify();
+                        }
+                    },
+                    Err(e) => {
+                        s.alert = Some(e.to_string());
+                        cx.notify()
+                    }
+                }))
+        };
+        match p{
+ Panel::Profile|Panel::Create=> {
+content
+ .child(section("Identity"))
+ .child(row().gap_2().children((0..5u32).map(|avatar|{
+ let b=Bot{avatar,..self.edit.clone()};
+ button(("avatar",avatar as usize)).size(px(40.)).px_0().rounded_full().when(self.edit.avatar==avatar,|d|d.border_1().border_color(rgb(TEXT))).child(b.avatar(30.)).on_click(cx.listener(move|s,_,_,cx|{s.edit.avatar=avatar;cx.notify()}))
+ })))
+ .child(Input::new(&self.fields[0]))
+ .child(section("Model")).child(Input::new(&self.fields[1]))
+ .child(setting("Hosted provider",self.edit.hosted).on_click(cx.listener(|s,_,_,cx|{s.edit.hosted = !s.edit.hosted;cx.notify()})))
+ .when(self.edit.hosted,|d|d.child(hint("Messages, context and saved memories go to your configured provider.")))
+ .child(setting("Brave Search",self.edit.search).on_click(cx.listener(|s,_,_,cx|{s.edit.search = !s.edit.search;cx.notify()})))
+ .when(self.edit.search,|d|d.child(hint("Sends up to 32 words of each new question to Brave, including scheduled prompts.")))
+ .child(section("Rules")).child(Input::new(&self.fields[2])).child(save(if p==Panel::Create{"Create bot"}else{"Save changes"},cx))
+ .when(p==Panel::Profile,|d|d.child(div().h(px(1.)).bg(rgb(LINE))).child(Self::link(Panel::Memory,I::Brain,cx)).child(Self::link(Panel::Privacy,I::MessagesSquare,cx)).child(Self::link(Panel::Appearance,I::SlidersHorizontal,cx)))
+},
+ Panel::Appearance=> {
+content.child(section("Layout")).children([("Compact spacing",self.compact),("Wide conversation",self.wide),("Show timestamps",self.times),("Show sidebar",self.sidebar)].into_iter().map(|(key,on)|setting(key,on).on_click(cx.listener(move|s,_,_,cx|{
+ match key{"Compact spacing"=>s.compact = !on,"Wide conversation"=>s.wide = !on,"Show timestamps"=>s.times = !on,_=>s.sidebar = !on}
+ if let Err(e)=s.db.set_pref(key,u32::from(!on)){s.alert=Some(e.to_string())}cx.notify()
+ })))).child(Self::link(Panel::Profile,I::Settings2,cx))
+},
+ Panel::Activity=> {
+content.child(Self::link(Panel::Profile,I::Settings2,cx)).child(Self::link(Panel::Delegate,I::MessagesSquare,cx))
+ .when(id==1,|d|d.child(button("vm").justify_start().px_1().gap_3().child(icon(I::Monitor,16.).text_color(rgb(SOFT))).child("Check remote VM").on_click(cx.listener(|s,_,_,cx|s.inspect(cx)))))
+ .child(row().justify_between().child(section("Scheduled tasks")).child(button("schedule").px_2().child(icon(I::Plus,17.)).on_click(cx.listener(|s,_,w,cx|s.show(Panel::Schedule,w,cx)))))
+ .when(self.tasks.is_empty(),|d|d.child(hint("No upcoming tasks.")))
+ .children(self.tasks.iter().map(|e|self.removable(e,cx)))
+ .child(div().h(px(1.)).bg(rgb(LINE)).my_2()).child(section("Recent activity"))
+ .when(self.items.is_empty(),|d|d.child(hint("Model replies, searches and bot messages appear here.")))
+ .children(self.items.iter().map(|e|col().gap_1().pb_2().child(hint(format!("{}  ·  {}",match e.kind.as_str(){"assistant"=>"Reply","dm"=>"Direct message","error"=>"Error",_=>"Action"},session::stamp(e.at)))).child(div().text_size(px(13.)).child(e.body.clone()))))
+},
+ Panel::Schedule=> {
+content.child(hint("Run once in a new chat. Overdue tasks run when Oncilla reopens.")).child(Input::new(&self.fields[0])).child(section("Delay in minutes")).child(Input::new(&self.fields[1])).child(save("Schedule",cx))
+},
+ Panel::Delegate=> {
+content.child(hint("Send your next question to one bot for advice. It gets no chat history or memories. Both messages appear in Activity.")).children(self.bots.iter().enumerate().filter(|(_,b)|b.id!=id).map(|(ix,b)|button(("peer",ix)).justify_start().child(b.avatar(24.)).child(b.name.clone()).child(fill()).child(hint(if b.hosted{"Hosted"}else{"Local"})).on_click(cx.listener(move|s,_,_,cx|{s.peer=Some(ix);s.panel=None;cx.notify()}))))
+},
+ Panel::Memory=> {
+content.child(hint("The newest 12 notes are included in this bot’s conversations.")).child(Input::new(&self.fields[0])).child(save("Remember",cx)).children(self.items.iter().map(|e|self.removable(e,cx)))
+},
+ Panel::Privacy=> {
+content.child(hint("Clear this bot’s messages, activity, memories and tasks created in the selected period. Profile and rules stay."))
+ .child(row().flex_wrap().gap_1().children([(1,"24 hours"),(7,"7 days"),(30,"30 days"),(0,"All time")].into_iter().map(|(days,label)|button(label).bg(rgb(TILE)).child(label).on_click(cx.listener(move|s,_,_,cx|{s.confirm=Some(days);cx.notify()})))))
+ .when_some(self.confirm,|d,days|d.child(button("delete").text_color(rgb(0xffa3a0)).child(if days==0{"Confirm full reset".to_string()}else{format!("Confirm clearing {days} day(s)")}).on_click(cx.listener(move|s,_,w,cx|{
+ if s.pending.contains(&id){s.alert=Some("Wait for this bot to finish first.".into());cx.notify();return}
+ match s.db.clear(id,days){Ok(())=>s.home(s.active,w,cx),Err(e)=>{s.alert=Some(e.to_string());cx.notify()}}
+ }))))
+ .child(section("Recent conversations")).children(self.items.iter().map(|e|{
+ let thread=e.id;
+ button(("history",thread as usize)).justify_start().child(div().truncate().child(e.body.clone())).on_click(cx.listener(move|s,_,w,cx|s.open_chat(Some(thread),w,cx)))
+ }))
+},
+ Panel::Extensions=> {
+content.child(Self::link(Panel::Skills,I::BookOpen,cx)).child(section("Draft suggestions")).child(hint("Choose a suggestion to edit it before sending.")).child(self.suggestion_list(cx)).child(button("reload").bg(rgb(TILE)).child("Reload extension").on_click(cx.listener(|s,_,_,cx|s.reload(cx))))
+},
+ Panel::Skills=> {
+content.child(hint("Attach instructions to messages in this chat. Select again to remove.")).children(SKILLS.iter().enumerate().map(|(ix,(name,_))|button(("skill",ix)).justify_start().when(self.skill==Some(ix),|b|b.text_color(rgb(MINT))).child(*name).on_click(cx.listener(move|s,_,_,cx|{s.skill=if s.skill==Some(ix){None}else{Some(ix)};s.panel=None;cx.notify()}))))
+},
+ }
+    }
+    fn removable(&self, e: &store::Entry, cx: &mut Context<Self>) -> Div {
+        let id = e.id;
+        row()
+            .gap_2()
+            .child(
+                col()
+                    .flex_1()
+                    .gap_1()
+                    .child(hint(session::stamp(e.at)))
+                    .child(e.body.clone()),
+            )
+            .child(
+                button(("remove", id as usize))
+                    .child(icon(I::Trash, 15.))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Err(e) = s.db.remove(s.bot().id, id) {
+                            s.alert = Some(e.to_string())
+                        }
+                        s.refresh(cx)
+                    })),
+            )
+    }
+    pub(super) fn panel_view(&self, p: Panel, cx: &mut Context<Self>) -> Div {
+        col()
+            .bg(rgb(SIDE))
+            .h_full()
+            .w(px(348.))
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .h(px(70.))
+                    .px_5()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(17.))
+                            .child(p.title()),
+                    )
+                    .child(
+                        button("close")
+                            .px_1()
+                            .child(icon(I::X, 18.))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.panel = None;
+                                s.alert = None;
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(
+                col()
+                    .id(p.title())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_5()
+                    .pb_6()
+                    .child(self.panel_content(p, cx)),
+            )
+    }
+}
