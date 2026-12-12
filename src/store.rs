@@ -24,6 +24,7 @@ pub struct Entry {
     pub id: i64,
     pub kind: String,
     pub body: gpui_kit::SharedString,
+    pub preview: Option<crate::photo::Photo>,
     pub stamp: gpui_kit::SharedString,
 }
 pub struct Store(Connection);
@@ -87,6 +88,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'qwen3:8b', avatar INTEGER NOT NULL, rules TEXT NOT NULL DEFAULT '', hosted INTEGER NOT NULL DEFAULT 0, search INTEGER NOT NULL DEFAULT 0);
  INSERT OR IGNORE INTO bots(id,name,avatar,rules) VALUES(1,'Oncilla',0,''),(2,'Researcher',1,'Distinguish evidence from inference. Cite only sources you have seen.'),(3,'Writer',2,'Write clear prose in the user’s voice.');
  CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL REFERENCES bots(id), chat INTEGER, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER);
+ CREATE TABLE IF NOT EXISTS attachments(entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, preview BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS timeline ON entries(bot,chat,id);
  CREATE INDEX IF NOT EXISTS by_kind ON entries(bot,kind,id);
  CREATE INDEX IF NOT EXISTS due_tasks ON entries(due) WHERE due IS NOT NULL;
@@ -212,7 +214,17 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
+        self.send_image(bot, chat, text, None)
+    }
+    pub fn send_image(
+        &mut self,
+        bot: i64,
+        chat: Option<i64>,
+        text: &str,
+        preview: Option<&[u8]>,
+    ) -> Result<i64> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 16384,
             "Use a message between 1 byte and 16 KiB."
@@ -223,6 +235,9 @@ impl Store {
             params![bot, chat, text],
         )?;
         let id = tx.last_insert_rowid();
+        if let Some(bytes) = preview {
+            tx.execute("INSERT INTO attachments VALUES(?,?)", params![id, bytes])?;
+        }
         if chat.is_none() {
             tx.execute("UPDATE entries SET chat=id WHERE id=?", [id])?;
             tx.execute(
@@ -236,7 +251,7 @@ impl Store {
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
         let sql = match kind {
             "chat" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
+                "SELECT id,kind,body,at,(SELECT preview FROM attachments WHERE entry=id) FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
             }
             // A burst of receipts must neither enter nor evict the model's conversation.
             "context" => {
@@ -265,6 +280,16 @@ impl Store {
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     body: r.get::<_, String>(2)?.into(),
+                    preview: if kind == "chat" {
+                        r.get::<_, Option<Vec<u8>>>(4)?.map(|data| {
+                            std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                                gpui_kit::ImageFormat::Png,
+                                data,
+                            ))
+                        })
+                    } else {
+                        None
+                    },
                     stamp: crate::session::stamp(r.get(3)?).into(),
                 })
             })?

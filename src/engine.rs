@@ -16,6 +16,7 @@ use url::Url;
 pub(super) mod gate;
 
 pub struct Turn {
+    pub image: Option<crate::photo::Attachment>,
     pub bot: Bot,
     pub dev: bool,
     pub mode: Mode,
@@ -308,7 +309,13 @@ impl Turn {
                 .rev()
                 .map(|e| message(&e.kind, &e.body[..e.body.floor_char_boundary(12000)])),
         );
-        messages.push(message("user", &format!("{text}{context}")));
+        let question = format!("{text}{context}");
+        messages.push(if let Some(image)=self.image{
+            use base64::{Engine as _,engine::general_purpose::STANDARD};
+            log("event","Image attached · vision model required");
+            let data=STANDARD.encode(image.bytes.as_slice());
+            json!({"role":"user","content":[{"type":"text","text":question},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{data}")}}]})
+        }else{message("user",&question)});
         log("event", &format!("Generating · {}", self.bot.model));
         let mut reply = complete(&agent, &self.bot, messages, self.dev, false, |part| {
             log("stream", part)

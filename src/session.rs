@@ -87,6 +87,7 @@ impl Oncilla {
         }
     }
     pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+        self.remove_attachment();
         self.chat_id = id;
         self.mode = Mode::Chat;
         self.skill = None;
@@ -124,7 +125,15 @@ impl Oncilla {
     }
     pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self.draft.read(cx).value();
-        if text.trim().is_empty() {
+        if self.decoding {
+            return;
+        }
+        let text = if text.trim().is_empty() && self.attachment.is_some() {
+            "Describe this image."
+        } else {
+            text.trim()
+        };
+        if text.is_empty() {
             return;
         }
         self.alert = None;
@@ -132,6 +141,7 @@ impl Oncilla {
             Ok(()) => {
                 self.draft
                     .update(cx, |input, cx| input.set_value("", w, cx));
+                self.remove_attachment();
                 self.peer = None;
                 self.menu = false;
                 self.refresh(cx);
@@ -161,12 +171,23 @@ impl Oncilla {
             mode != Mode::Research || bot.search,
             "Enable Brave Search in Settings for Deep research."
         );
+        let image = if scheduled {
+            None
+        } else {
+            self.attachment.clone()
+        };
         let thread = if scheduled {
             chat.ok_or_else(|| anyhow::anyhow!("Missing scheduled conversation"))?
         } else {
-            self.db.send(id, chat, text)?
+            self.db.send_image(
+                id,
+                chat,
+                text,
+                image.as_ref().map(|a| a.preview.bytes.as_slice()),
+            )?
         };
         let turn = engine::Turn {
+            image,
             dev: self.dev,
             bot,
             mode,

@@ -137,6 +137,9 @@ struct Oncilla {
     dev: bool,
     formula: Option<math::Formula>,
     motion: bool,
+    attachment: Option<photo::Attachment>,
+    attachment_id: u64,
+    decoding: bool,
     metrics: std::collections::BTreeMap<i64, String>,
     streaming: std::collections::HashMap<i64, String>,
     messages: Vec<store::Entry>,
@@ -165,6 +168,9 @@ impl Oncilla {
             compact: pref("Compact spacing", false),
             wide: pref("Wide conversation", false),
             formula: None,
+            attachment: None,
+            attachment_id: 0,
+            decoding: false,
             motion: pref("Animate replies", true),
             dev: pref("Dev mode", false),
             metrics: Default::default(),
@@ -386,6 +392,7 @@ impl Oncilla {
             )
     }
     fn composer(&self, cx: &mut Context<Self>) -> Div {
+        let owner = cx.weak_entity();
         col()
             .w_full()
             .bg(rgb(TILE))
@@ -394,14 +401,40 @@ impl Oncilla {
             .border_color(rgb(0x393b40))
             .p_3()
             .gap_2()
+            .when(self.decoding, |d| d.child(section("Preparing image…")))
+            .when_some(self.attachment.as_ref(), |d, image| {
+                d.child(self.preview(image, cx))
+            })
             .child(
-                div()
-                    .px_1()
-                    .child(Input::new(&self.draft).appearance(false).bordered(false)),
+                div().px_1().child(
+                    Input::new(&self.draft)
+                        .appearance(false)
+                        .bordered(false)
+                        .on_paste(move |item, _, cx| {
+                            let Some(img) = item.entries().iter().find(|e| {
+                                matches!(
+                                    e,
+                                    ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
+                                )
+                            }) else {
+                                return false;
+                            };
+                            let _ = owner.update(cx, |s, cx| s.attach(Some(img.clone()), cx));
+                            true
+                        }),
+                ),
             )
             .child(
                 row()
                     .gap_1()
+                    .child(
+                        button("attach")
+                            .w(px(35.))
+                            .px_0()
+                            .text_color(rgb(0xc7c9ce))
+                            .child(icon(I::ImagePlus, 18.))
+                            .on_click(cx.listener(|s, _, _, cx| s.attach(None, cx))),
+                    )
                     .child(
                         button("skills")
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Skills, w, cx)))
@@ -585,6 +618,15 @@ impl Oncilla {
                                                 )
                                             }),
                                     )
+                                    .when_some(entry.preview.as_ref(), |d, im| {
+                                        d.child(
+                                            img(im.clone())
+                                                .w(px(208.))
+                                                .h(px(132.))
+                                                .object_fit(ObjectFit::Contain)
+                                                .rounded_lg(),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .when(user, |d| {

@@ -8,7 +8,11 @@ use std::{
 };
 pub type Photo = Arc<Image>;
 
-pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
+pub fn decode(input: &[u8]) -> Result<image::DynamicImage> {
+    ensure!(
+        input.len() <= 8 << 20,
+        "Choose an image smaller than 8 MiB."
+    );
     let mut reader = ImageReader::new(Cursor::new(input)).with_guessed_format()?;
     ensure!(
         matches!(
@@ -31,7 +35,11 @@ pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
     );
     let mut source = image::DynamicImage::from_decoder(decoder)?;
     source.apply_orientation(orientation);
-    let side = w.min(h);
+    Ok(source)
+}
+pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
+    let source = decode(input)?;
+    let side = source.width().min(source.height());
     let square = source.crop_imm(
         (source.width() - side) / 2,
         (source.height() - side) / 2,
@@ -49,7 +57,7 @@ pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
     )))
 }
 
-fn load(path: &Path) -> Result<Photo> {
+fn read(path: &Path) -> Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags, open};
     let file = std::fs::File::from(open(
         path,
@@ -60,7 +68,7 @@ fn load(path: &Path) -> Result<Photo> {
     let mut data = Vec::new();
     file.take((8 << 20) + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= 8 << 20, "Choose an image smaller than 8 MiB.");
-    thumbnail(&data)
+    Ok(data)
 }
 
 impl Oncilla {
@@ -75,7 +83,10 @@ impl Oncilla {
         cx.spawn(async move |view, cx| {
             let result = match picker.await {
                 Ok(Ok(Some(paths))) if paths.len() == 1 => {
-                    cx.background_spawn(async move { load(&paths[0]) }).await
+                    cx.background_spawn(
+                        async move { read(&paths[0]).and_then(|data| thumbnail(&data)) },
+                    )
+                    .await
                 }
                 Ok(Err(e)) => Err(e),
                 _ => return,
@@ -152,5 +163,131 @@ mod tests {
         let image = thumbnail(png.get_ref())?;
         assert_eq!(image::load_from_memory(&image.bytes)?.width(), 160);
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Attachment {
+    pub preview: Photo,
+    pub bytes: Arc<Vec<u8>>,
+    size: String,
+}
+impl Attachment {
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let image = decode(bytes)?;
+        let scaled = if image.width().max(image.height()) > 1600 {
+            image.resize(1600, 1600, FilterType::Triangle)
+        } else {
+            image
+        };
+        let mut bytes = Cursor::new(Vec::new());
+        scaled.write_to(&mut bytes, image::ImageFormat::Png)?;
+        let mut thumb = Cursor::new(Vec::new());
+        scaled
+            .thumbnail(320, 240)
+            .write_to(&mut thumb, image::ImageFormat::Png)?;
+        Ok(Self {
+            preview: Arc::new(Image::from_bytes(ImageFormat::Png, thumb.into_inner())),
+            bytes: Arc::new(bytes.into_inner()),
+            size: format!("{} × {}", scaled.width(), scaled.height()),
+        })
+    }
+}
+impl Oncilla {
+    pub fn attach(&mut self, item: Option<ClipboardEntry>, cx: &mut Context<Self>) {
+        if self.decoding {
+            return;
+        }
+        let picker = item.is_none().then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose image".into()),
+            })
+        });
+        let version = self.attachment_id;
+        self.decoding = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let input = match picker {
+                    Some(p) => match p.await? {
+                        Ok(Some(paths)) => {
+                            ClipboardEntry::ExternalPaths(ExternalPaths(paths.into()))
+                        }
+                        Ok(None) => return Ok(None),
+                        Err(e) => return Err(e),
+                    },
+                    None => item.unwrap(),
+                };
+                cx.background_spawn(async move {
+                    match input {
+                        ClipboardEntry::Image(im) => Attachment::from_bytes(&im.bytes),
+                        ClipboardEntry::ExternalPaths(paths) if paths.paths().len() == 1 => {
+                            Attachment::from_bytes(&read(&paths.paths()[0])?)
+                        }
+                        _ => anyhow::bail!("Choose one PNG, JPEG or WebP image."),
+                    }
+                })
+                .await
+                .map(Some)
+            }
+            .await;
+            let _ = view.update(cx, |s, cx| {
+                if version != s.attachment_id {
+                    return;
+                }
+                s.decoding = false;
+                match result {
+                    Ok(Some(data)) => {
+                        s.attachment = Some(data);
+                        s.alert = None
+                    }
+                    Ok(None) => (),
+                    Err(e) => s.alert = Some(e.to_string()),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub fn remove_attachment(&mut self) {
+        self.attachment = None;
+        self.decoding = false;
+        self.attachment_id += 1;
+    }
+    pub fn preview(&self, image: &Attachment, cx: &mut Context<Self>) -> Div {
+        row()
+            .gap_3()
+            .p_1()
+            .child(
+                img(image.preview.clone())
+                    .w(px(90.))
+                    .h(px(68.))
+                    .object_fit(ObjectFit::Contain)
+                    .bg(rgb(SIDE))
+                    .rounded_lg(),
+            )
+            .child(
+                col()
+                    .gap_1()
+                    .child(format!("Image · {}", image.size))
+                    .child(section(if self.bot().hosted {
+                        "Shared with hosted model on send"
+                    } else {
+                        "Local model only"
+                    })),
+            )
+            .child(fill())
+            .child(
+                button("detach")
+                    .px_2()
+                    .child(icon(I::X, 16.))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.remove_attachment();
+                        cx.notify()
+                    })),
+            )
     }
 }
