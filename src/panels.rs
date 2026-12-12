@@ -135,7 +135,7 @@ impl Oncilla {
             .collect();
         self.refresh(cx);
     }
-    fn apply(&mut self, p: Panel, cx: &mut Context<Self>) -> Result<()> {
+    fn apply(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
         let id = self.bot().id;
         match p {
@@ -165,7 +165,17 @@ impl Oncilla {
                 self.edit.id = saved;
                 self.reset_position();
                 self.peer = None;
-                self.bots = self.db.bots()?;
+                let bots = self.db.bots()?;
+                let changed = p == Panel::Profile
+                    && (self.bot().hosted != self.edit.hosted
+                        || self.bot().search != self.edit.search);
+                if changed {
+                    self.stash_draft(cx);
+                }
+                self.bots = bots;
+                if changed {
+                    self.restore_draft(w, cx);
+                }
                 self.db
                     .publish(saved)
                     .map_err(|e| anyhow::anyhow!("Profile saved locally. Sharing failed · {e}"))?;
@@ -213,7 +223,7 @@ impl Oncilla {
             .bg(rgb(TILE))
             .text_color(rgb(MINT))
             .child(label)
-            .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, cx) {
+            .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, w, cx) {
                 Ok(()) => match p {
                     Panel::Create => {
                         if let Some(ix) = s.bots.iter().position(|b| b.id == s.edit.id) {

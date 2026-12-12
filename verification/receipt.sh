@@ -12,5 +12,5 @@ jq -e --arg digest "$digest" '
   .audit.exactType == true and .audit.replay == true and
   .audit.sorryDeclarations == [] and (.audit.axioms - ["propext"] == []) and
   ([.census[] | select(.required and .selected) | .path] | sort) ==
-    ["may_approve","may_delegate","may_dispatch","may_run_task","may_share_position"]
+    ["may_approve","may_delegate","may_dispatch","may_restore_draft","may_run_task","may_share_position"]
 ' "${1:-target/receipt.json}" >/dev/null

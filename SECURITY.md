@@ -12,6 +12,7 @@ The application depends on the Rust library in `verification/`. Google Anneal ca
 | `may_approve` | Same displayed request, panel and model, with no conflicting work |
 | `may_delegate` | Interactive turn, different bots, matching local or hosted settings |
 | `may_run_task` | Unchanged local or hosted setting and no new search access |
+| `may_restore_draft` | Same bot, conversation, local or hosted setting and search setting |
 | `may_share_position` | Interactive search, same consenting bot and chat |
 
 Kani and CBMC check the application sources in `src/authority.rs` and `src/frame.rs` through `verification/model.rs`.

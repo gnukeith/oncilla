@@ -22,6 +22,8 @@ pub(super) fn stamp(at: i64) -> String {
 pub(super) struct Draft {
     bot: i64,
     chat: Option<i64>,
+    hosted: bool,
+    search: bool,
     text: SharedString,
     image: Option<photo::Attachment>,
 }
@@ -102,22 +104,47 @@ impl Oncilla {
     }
     fn switch_chat(&mut self, ix: usize, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
         self.tools.discard_review();
+        self.stash_draft(cx);
+        self.active = ix;
+        self.bot_scroll.scroll_to_item(ix);
+        self.pages.clear();
+        self.chat_id = id;
+        self.mode = Mode::Chat;
+        self.skill = None;
+        self.menu = false;
+        self.alert = None;
+        self.panel = None;
+        self.restore_draft(w, cx);
+        self.refresh(cx);
+        self.scroll.scroll_to_bottom();
+    }
+    pub(super) fn stash_draft(&mut self, cx: &App) {
         let text = self.draft.read(cx).value();
         if !text.is_empty() || self.attachment.is_some() {
             self.drafts.push_front(Draft {
                 bot: self.bot().id,
                 chat: self.chat_id,
+                hosted: self.bot().hosted,
+                search: self.bot().search,
                 text,
                 image: self.attachment.take(),
             });
         }
         self.remove_attachment();
-        self.active = ix;
-        self.bot_scroll.scroll_to_item(ix);
+    }
+    pub(super) fn restore_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let bot = self.bot();
         let draft = self
             .drafts
             .iter()
-            .position(|d| d.bot == self.bot().id && d.chat == id)
+            .position(|d| {
+                oncilla_gate::may_restore_draft(
+                    d.bot == bot.id,
+                    d.chat == self.chat_id,
+                    d.hosted == bot.hosted,
+                    d.search == bot.search,
+                )
+            })
             .and_then(|i| self.drafts.remove(i));
         // Keep a bounded, memory-only cache. Never restore consent to share or delegate.
         self.drafts.truncate(8);
@@ -128,18 +155,9 @@ impl Oncilla {
             })
             .unwrap_or_default();
         self.reset_position();
-        self.pages.clear();
-        self.chat_id = id;
-        self.mode = Mode::Chat;
-        self.skill = None;
         self.peer = None;
-        self.menu = false;
-        self.alert = None;
-        self.panel = None;
         self.draft
             .update(cx, |input, cx| input.set_value(text, w, cx));
-        self.refresh(cx);
-        self.scroll.scroll_to_bottom();
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let bot = self.bot().id;
@@ -211,6 +229,20 @@ impl Oncilla {
             !self.pending.contains(&id) && self.pending.len() < 4,
             "Wait for the current reply."
         );
+        let colleague = if scheduled {
+            None
+        } else {
+            self.peer.map(|i| self.bots[i].clone())
+        };
+        if let Some(other) = &colleague {
+            ensure!(
+                other.id != id
+                    && other.hosted == bot.hosted
+                    && !self.pending.contains(&other.id)
+                    && self.pending.len() <= 2,
+                "This bot is unavailable. Wait or choose another bot."
+            );
+        }
         let mode = if scheduled { Mode::Chat } else { self.mode };
         ensure!(
             mode != Mode::Research || bot.search,
@@ -257,11 +289,7 @@ impl Oncilla {
             } else {
                 self.skill.map(|i| SKILLS[i].1)
             },
-            peer: if scheduled {
-                None
-            } else {
-                self.peer.map(|i| self.bots[i].clone())
-            },
+            peer: colleague,
         };
         let peer = turn.peer.as_ref().map(|b| b.id);
         if !scheduled {
@@ -269,6 +297,7 @@ impl Oncilla {
             self.chat_id = Some(thread);
         }
         self.pending.insert(id);
+        self.pending.extend(peer);
         // Track the wait on this conversation, independently of bot-wide tool work.
         self.streaming.insert(thread, String::new());
         let (tx, rx) = async_channel::unbounded();
@@ -330,6 +359,9 @@ impl Oncilla {
             let _ = view.update(cx, |s, cx| {
                 s.streaming.remove(&thread);
                 s.pending.remove(&id);
+                if let Some(peer) = peer {
+                    s.pending.remove(&peer);
+                }
                 cx.notify()
             });
         })

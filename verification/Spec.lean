@@ -22,6 +22,9 @@ def task (wasHosted hosted hadSearch search : Bool) : Bool :=
 def position (scheduled search sameBot sameChat : Bool) : Bool :=
   if scheduled then false else if search then if sameBot then sameChat else false else false
 
+def draft (sameBot sameChat sameProvider sameSearch : Bool) : Bool :=
+  if sameBot then if sameChat then if sameProvider then sameSearch else false else false else false
+
 def call (a b c d : Bool) : Query :=
   { args := [.bool a, .bool b, .bool c, .bool d] }
 
@@ -39,8 +42,9 @@ noncomputable def rule (p : Program) (id : Nat) (f : Policy) : Prop :=
 noncomputable def gate (p : Program) : Prop :=
   p.bodies.map Body.identity = [
     "rust-path-v1::may_dispatch", "rust-path-v1::may_approve", "rust-path-v1::may_delegate",
-    "rust-path-v1::may_run_task", "rust-path-v1::may_share_position"] ∧
-  rule p 0 dispatch ∧ rule p 1 approve ∧ rule p 2 delegate ∧ rule p 3 task ∧ rule p 4 position
+    "rust-path-v1::may_run_task", "rust-path-v1::may_share_position",
+    "rust-path-v1::may_restore_draft"] ∧
+  rule p 0 dispatch ∧ rule p 1 approve ∧ rule p 2 delegate ∧ rule p 3 task ∧ rule p 4 position ∧ rule p 5 draft
 
 noncomputable def specs : Specs := ⟨fun _ _ => True, gate⟩
 end Spec

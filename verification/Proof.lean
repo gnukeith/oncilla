@@ -18,7 +18,7 @@ theorem proveRule (id : Nat) (f : Spec.Policy)
 
 theorem correct : Spec.gate Captured.program := by
   refine ⟨rfl, proveRule 0 _ ?_, proveRule 1 _ ?_, proveRule 2 _ ?_,
-    proveRule 3 _ ?_, proveRule 4 _ ?_⟩
+    proveRule 3 _ ?_, proveRule 4 _ ?_, proveRule 5 _ ?_⟩
   all_goals
     intro a b c d
     cases a <;> cases b <;> cases c <;> cases d <;> rfl
@@ -48,12 +48,13 @@ theorem validBody {id : Nat} {body : Body} {f : Spec.Policy}
 public theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, correct⟩
   intro id body found
-  have ⟨_, h0, h1, h2, h3, h4⟩ := correct
+  have ⟨_, h0, h1, h2, h3, h4, h5⟩ := correct
   match id with
   | 0 => cases found; exact validBody rfl rfl rfl h0
   | 1 => cases found; exact validBody rfl rfl rfl h1
   | 2 => cases found; exact validBody rfl rfl rfl h2
   | 3 => cases found; exact validBody rfl rfl rfl h3
   | 4 => cases found; exact validBody rfl rfl rfl h4
-  | _ + 5 => cases found
+  | 5 => cases found; exact validBody rfl rfl rfl h5
+  | _ + 6 => cases found
 end Proof

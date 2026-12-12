@@ -975,6 +975,14 @@ mod ui_tests {
             view.update(cx, |s, cx| {
                 s.draft
                     .update(cx, |d, cx| d.set_value("first\nsecond", w, cx));
+                for (hosted, search) in [(true, false), (false, true), (true, true), (false, false)]
+                {
+                    s.stash_draft(cx);
+                    s.bots[0].hosted = hosted;
+                    s.bots[0].search = search;
+                    s.restore_draft(w, cx);
+                    assert_eq!(s.draft.read(cx).value().is_empty(), hosted || search);
+                }
                 s.home(1, w, cx);
                 assert!(s.draft.read(cx).value().is_empty());
                 s.home(0, w, cx);

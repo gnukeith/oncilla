@@ -24,3 +24,13 @@ pub fn may_run_task(was_hosted: bool, hosted: bool, had_search: bool, search: bo
 pub fn may_share_position(scheduled: bool, search: bool, same_bot: bool, same_chat: bool) -> bool {
     !scheduled & search & same_bot & same_chat
 }
+
+/// An unsent message or image can reappear only at its original destination.
+pub fn may_restore_draft(
+    same_bot: bool,
+    same_chat: bool,
+    same_provider: bool,
+    same_search: bool,
+) -> bool {
+    same_bot & same_chat & same_provider & same_search
+}
