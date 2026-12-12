@@ -9,8 +9,8 @@ use std::{
         net::UnixStream,
     },
     path::PathBuf,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 type Frame = Arc<RenderImage>;
 type Packet = Vec<u8>;
@@ -31,7 +31,29 @@ fn skip(io: &mut impl Read) -> Result<()> {
     );
     Ok(())
 }
-fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame>>) -> Result<()> {
+// A per-read timeout alone restarts on every partial message.
+struct Message<'a> {
+    socket: &'a UnixStream,
+    deadline: Instant,
+}
+impl Read for Message<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        if left < Duration::from_secs(1) {
+            self.socket.set_read_timeout(Some(left))?;
+        }
+        self.socket.read(buf)
+    }
+}
+fn connect(
+    path: PathBuf,
+    events: Receiver<Packet>,
+    frames: &Sender<Result<Frame>>,
+    socket: &OnceLock<UnixStream>,
+) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
         path.is_absolute()
@@ -46,21 +68,28 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
         rustix::net::sockopt::socket_peercred(&io)?.uid == rustix::process::geteuid(),
         "Unexpected display owner"
     );
-    let timeout = Some(Duration::from_secs(4));
-    io.set_read_timeout(timeout)?;
-    io.set_write_timeout(timeout)?;
-    let version = read::<12>(&mut io)?;
+    let _ = socket.set(io.try_clone()?);
+    if events.is_closed() {
+        return Ok(());
+    }
+    io.set_write_timeout(Some(Duration::from_secs(4)))?;
+    io.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut handshake = Message {
+        socket: &io,
+        deadline: Instant::now() + Duration::from_secs(4),
+    };
+    let version = read::<12>(&mut handshake)?;
     ensure!(&version == b"RFB 003.008\n", "Expected QEMU VNC 3.8");
-    io.write_all(&version)?;
+    (&io).write_all(&version)?;
     ensure!(
-        read::<2>(&mut io)? == [1, 1],
+        read::<2>(&mut handshake)? == [1, 1],
         "Use a dedicated private Unix display socket"
     );
-    io.write_all(&[1])?;
-    ensure!(read::<4>(&mut io)? == [0; 4], "Display unavailable");
-    io.write_all(&[1])?;
-    let header = read::<20>(&mut io)?;
-    skip(&mut io)?;
+    (&io).write_all(&[1])?;
+    ensure!(read::<4>(&mut handshake)? == [0; 4], "Display unavailable");
+    (&io).write_all(&[1])?;
+    let header = read::<20>(&mut handshake)?;
+    skip(&mut handshake)?;
     let (width, height) = (word(&header), word(&header[2..]));
     let screen = frame::Size::new(width, height).context("Unsupported desktop size")?;
     io.write_all(&[
@@ -71,6 +100,7 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
     let mut request = [3, 0, 0, 0, 0, 0, header[0], header[1], header[2], header[3]];
     io.write_all(&request)?;
     request[1] = 1;
+    let mut notices = 0;
     while !events.is_closed() {
         while let Ok(bytes) = events.try_recv() {
             io.write_all(&bytes)?;
@@ -83,14 +113,24 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
             }
             return Err(e.into());
         }
-        io.set_read_timeout(timeout)?;
+        io.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut message = Message {
+            socket: &io,
+            deadline: Instant::now() + Duration::from_secs(4),
+        };
+        if tag[0] == 0 {
+            notices = 0;
+        } else {
+            notices += 1;
+            ensure!(notices <= 32, "Too many display notifications");
+        }
         match tag[0] {
             0 => {
-                let count = word(&read::<3>(&mut io)?[1..]);
+                let count = word(&read::<3>(&mut message)?[1..]);
                 ensure!(count <= 8192, "Too many display regions");
-                let mut budget = screen.bytes() / 2;
+                let mut budget = width * height * 2; // Permit two frames of overdraw.
                 for _ in 0..count {
-                    let r = read::<12>(&mut io)?;
+                    let r = read::<12>(&mut message)?;
                     ensure!(r[8..] == [0; 4], "Unexpected display encoding");
                     let rect = [word(&r), word(&r[2..]), word(&r[4..]), word(&r[6..])];
                     let region = screen
@@ -102,7 +142,7 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
                         .take(region.rows)
                     {
                         let line = &mut row[region.bytes.clone()];
-                        io.read_exact(line)?;
+                        message.read_exact(line)?;
                         for pixel in line.as_chunks_mut::<4>().0 {
                             pixel[3] = 255
                         }
@@ -124,8 +164,8 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
             }
             2 => (),
             3 => {
-                read::<3>(&mut io)?;
-                skip(&mut io)?;
+                read::<3>(&mut message)?;
+                skip(&mut message)?;
             }
             _ => bail!("Unexpected display message"),
         }
@@ -182,12 +222,17 @@ pub(super) struct Screen {
     frame: Option<Frame>,
     error: Option<String>,
     events: Sender<Packet>,
+    socket: Arc<OnceLock<UnixStream>>,
     focus: FocusHandle,
     pub expanded: bool,
     pub manual: bool,
 }
 impl Screen {
     pub fn close(self, w: &mut Window) {
+        self.events.close();
+        if let Some(stream) = self.socket.get() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         if let Some(frame) = self.frame {
             let _ = w.drop_image(frame);
         }
@@ -196,8 +241,10 @@ impl Screen {
         let path = std::env::var_os("ONCILLA_VM_DISPLAY")?;
         let (events, rx) = async_channel::bounded(128);
         let (tx, frames) = async_channel::bounded(1);
+        let socket = Arc::new(OnceLock::new());
+        let worker_socket = socket.clone();
         std::thread::spawn(move || {
-            if let Err(err) = connect(path.into(), rx, &tx) {
+            if let Err(err) = connect(path.into(), rx, &tx, &worker_socket) {
                 let _ = tx.send_blocking(Err(err));
             }
         });
@@ -236,6 +283,7 @@ impl Screen {
             frame: None,
             error: None,
             events,
+            socket,
             focus,
             expanded: false,
             manual: false,
@@ -417,6 +465,16 @@ mod tests {
     };
 
     #[test]
+    fn expired_display_message_does_not_restart_on_partial_data() {
+        let (socket, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.write_all(&[1]).unwrap();
+        let mut expired = super::Message {
+            socket: &socket,
+            deadline: std::time::Instant::now(),
+        };
+        assert!(read::<1>(&mut expired).is_err());
+    }
+    #[test]
     fn private_display_accepts_a_frame_then_rejects_an_invalid_region() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("screen.sock");
@@ -424,7 +482,7 @@ mod tests {
         let (_events, rx) = async_channel::bounded(1);
         let (tx, frames) = async_channel::bounded(1);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(connect(path.clone(), rx.clone(), &tx).is_err());
+        assert!(connect(path.clone(), rx.clone(), &tx, &Default::default()).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let server = std::thread::spawn(move || {
             let (mut peer, _) = listener.accept().unwrap();
@@ -446,7 +504,7 @@ mod tests {
             update[9] = 2;
             peer.write_all(&update).unwrap();
         });
-        let error = connect(path, rx, &tx).unwrap_err();
+        let error = connect(path, rx, &tx, &Default::default()).unwrap_err();
         server.join().unwrap();
         assert_eq!(error.to_string(), "Invalid display region");
         assert!(frames.try_recv().unwrap().is_ok());
