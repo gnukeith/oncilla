@@ -3,6 +3,7 @@ mod engine;
 mod panels;
 mod plugins;
 mod session;
+mod stream;
 use panels::Panel;
 const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 mod store;
@@ -114,6 +115,9 @@ struct Oncilla {
     compact: bool,
     wide: bool,
     times: bool,
+    dev: bool,
+    metrics: std::collections::BTreeMap<i64, String>,
+    streaming: std::collections::HashMap<i64, String>,
     messages: Vec<store::Entry>,
     items: Vec<store::Entry>,
     tasks: Vec<store::Entry>,
@@ -139,6 +143,9 @@ impl Oncilla {
             sidebar: pref("Show sidebar", true),
             compact: pref("Compact spacing", false),
             wide: pref("Wide conversation", false),
+            dev: pref("Dev mode", false),
+            metrics: Default::default(),
+            streaming: Default::default(),
             times: pref("Show timestamps", true),
             panel: None,
             edit: bots[0].clone(),
@@ -544,13 +551,40 @@ impl Oncilla {
                                             })
                                             .text_size(px(15.))
                                             .child(entry.body.clone()),
+                                    )
+                                    .when_some(
+                                        self.metrics.get(&entry.id).filter(|_| self.dev),
+                                        |d, label| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(rgb(SOFT))
+                                                    .child(label.clone()),
+                                            )
+                                        },
                                     ),
                             )
-                    })),
+                    }))
+                    .when_some(
+                        self.chat_id.and_then(|id| self.streaming.get(&id)),
+                        |d, text| {
+                            d.child(
+                                row()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(bot.avatar(30.))
+                                    .child(div().flex_1().text_size(px(15.)).child(text.clone())),
+                            )
+                        },
+                    ),
             )
-            .when(self.pending.contains(&bot.id), |d| {
-                d.child(section("Working…"))
-            })
+            .when(
+                self.pending.contains(&bot.id)
+                    && !self
+                        .chat_id
+                        .is_some_and(|id| self.streaming.contains_key(&id)),
+                |d| d.child(section("Working…")),
+            )
             .when_some(self.alert.clone(), |d, text| {
                 d.child(div().text_color(rgb(0xffadab)).child(text))
             })

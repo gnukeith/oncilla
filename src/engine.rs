@@ -1,6 +1,7 @@
 use crate::{
     Mode,
     store::{Bot, Entry},
+    stream::{self, Reply},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ mod gate;
 
 pub struct Turn {
     pub bot: Bot,
+    pub dev: bool,
     pub mode: Mode,
     pub skill: Option<&'static str>,
     pub history: Vec<Entry>,
@@ -45,7 +47,13 @@ fn client() -> ureq::Agent {
         .into()
 }
 
-fn complete(agent: &ureq::Agent, bot: &Bot, messages: Vec<Value>) -> Result<String> {
+fn complete(
+    agent: &ureq::Agent,
+    bot: &Bot,
+    messages: Vec<Value>,
+    dev: bool,
+    show: impl FnMut(&str),
+) -> Result<Reply> {
     let request = if bot.hosted {
         let endpoint = Url::parse(
             &env::var("ONCILLA_HOSTED_URL")
@@ -72,18 +80,34 @@ fn complete(agent: &ureq::Agent, bot: &Bot, messages: Vec<Value>) -> Result<Stri
         )?;
         agent.post(endpoint.as_str())
     };
-    let mut response = request
-        .send_json(json!({"model":bot.model,"messages":messages,"stream":false}))
-        .context(if bot.hosted {
-            "Hosted request failed. Check the model ID and credentials."
-        } else {
-            "Local request failed. Start your model server and check the model ID in Settings."
-        })?;
+    let mut body = json!({"model":bot.model,"messages":messages,"stream":true});
+    if dev {
+        body["stream_options"] = json!({"include_usage":true});
+    }
+    let start = dev.then(std::time::Instant::now);
+    let mut response = request.send_json(body).context(if bot.hosted {
+        "Hosted request failed. Check the model ID and credentials."
+    } else {
+        "Local request failed. Start your model server and check the model ID in Settings."
+    })?;
     ensure!(
         response.status().is_success(),
         "Model server returned {}",
         response.status()
     );
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream"))
+    {
+        let reader = response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .reader();
+        return stream::read(std::io::BufReader::new(reader), start, show);
+    }
     let body: Value = response
         .body_mut()
         .with_config()
@@ -98,7 +122,10 @@ fn complete(agent: &ureq::Agent, bot: &Bot, messages: Vec<Value>) -> Result<Stri
         !answer.is_empty() && answer.len() <= 65536,
         "Empty response or response exceeds 64 KiB."
     );
-    Ok(answer.to_owned())
+    Ok(Reply {
+        text: answer.to_owned(),
+        metrics: dev.then(|| "Timing unavailable · non-streaming response".to_string()),
+    })
 }
 fn message(role: &str, text: &str) -> Value {
     json!({"role":role,"content":text})
@@ -179,7 +206,7 @@ fn search(agent: &ureq::Agent, text: &str, deep: bool) -> Result<(String, String
 }
 
 impl Turn {
-    pub fn run(self, mut log: impl FnMut(&str, &str)) -> Result<String> {
+    pub fn run(self, mut log: impl FnMut(&'static str, &str)) -> Result<Reply> {
         let agent = client();
         let mut system = self.bot.system();
         if let Some(skill) = self.skill {
@@ -241,7 +268,10 @@ impl Turn {
                     ),
                     message("user", text),
                 ],
-            )?;
+                false,
+                |_| {},
+            )?
+            .text;
             log(
                 "dm",
                 &format!("{} → {}\n{}", other.name, self.bot.name, reply),
@@ -265,7 +295,11 @@ impl Turn {
         messages.extend(tail.into_iter().rev().map(|e| message(&e.kind, &e.body)));
         messages.push(message("user", &format!("{text}{context}")));
         log("event", &format!("Generating · {}", self.bot.model));
-        Ok(complete(&agent, &self.bot, messages)? + &sources)
+        let mut reply = complete(&agent, &self.bot, messages, self.dev, |part| {
+            log("stream", part)
+        })?;
+        reply.text.push_str(&sources);
+        Ok(reply)
     }
 }
 

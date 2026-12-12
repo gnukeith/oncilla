@@ -153,6 +153,7 @@ impl Oncilla {
         );
         let thread = self.db.send(id, chat, text)?;
         let turn = engine::Turn {
+            dev: self.dev,
             bot,
             mode,
             history: self.db.recent(id, Some(thread), "chat")?,
@@ -176,23 +177,39 @@ impl Oncilla {
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
             let result = turn.run(|kind, msg| {
-                let _ = tx.try_send((kind.to_owned(), msg.to_owned()));
+                let _ = tx.try_send((kind, msg.to_owned(), None));
             });
             let _ = tx.try_send(match result {
-                Ok(text) => ("assistant".to_owned(), text),
-                Err(err) => ("error".to_owned(), err.to_string()),
+                Ok(reply) => ("assistant", reply.text, reply.metrics),
+                Err(err) => ("error", err.to_string(), None),
             });
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok((kind, text)) = rx.recv().await {
+            while let Ok((kind, text, metrics)) = rx.recv().await {
                 if view
                     .update(cx, |s, cx| {
-                        let stored = match (peer, kind.as_str()) {
-                            (Some(target), "dm" | "handoff") => {
-                                s.db.dm(id, thread, target, &kind, &text)
+                        if kind == "stream" {
+                            s.streaming.entry(thread).or_default().push_str(&text);
+                            if s.chat_id == Some(thread) {
+                                s.scroll.scroll_to_bottom();
+                                cx.notify()
                             }
-                            _ => s.db.append(id, Some(thread), &kind, &text).map(|_| ()),
+                            return;
+                        }
+                        s.streaming.remove(&thread);
+                        let stored = match (peer, kind) {
+                            (Some(target), "dm" | "handoff") => {
+                                s.db.dm(id, thread, target, kind, &text)
+                            }
+                            _ => s.db.append(id, Some(thread), kind, &text).map(|key| {
+                                if let Some(label) = metrics.filter(|_| s.dev) {
+                                    s.metrics.insert(key, label);
+                                    if s.metrics.len() > 60 {
+                                        s.metrics.pop_first();
+                                    }
+                                }
+                            }),
                         };
                         if let Err(e) = stored {
                             s.alert = Some(e.to_string());

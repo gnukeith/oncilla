@@ -212,8 +212,8 @@ content
  .when(p==Panel::Profile,|d|d.child(div().h(px(1.)).bg(rgb(LINE))).child(Self::link(Panel::Memory,I::Brain,cx)).child(Self::link(Panel::Privacy,I::MessagesSquare,cx)).child(Self::link(Panel::Appearance,I::SlidersHorizontal,cx)))
 },
  Panel::Appearance=> {
-content.child(section("Layout")).children([("Compact spacing",self.compact),("Wide conversation",self.wide),("Show timestamps",self.times),("Show sidebar",self.sidebar)].into_iter().map(|(key,on)|setting(key,on).on_click(cx.listener(move|s,_,_,cx|{
- match key{"Compact spacing"=>s.compact = !on,"Wide conversation"=>s.wide = !on,"Show timestamps"=>s.times = !on,_=>s.sidebar = !on}
+content.child(section("Layout")).children([("Compact spacing",self.compact),("Wide conversation",self.wide),("Show timestamps",self.times),("Show sidebar",self.sidebar),("Dev mode",self.dev)].into_iter().map(|(key,on)|setting(key,on).on_click(cx.listener(move|s,_,_,cx|{
+ match key{"Compact spacing"=>s.compact = !on,"Wide conversation"=>s.wide = !on,"Show timestamps"=>s.times = !on,"Dev mode"=>{s.dev= !on;s.metrics.clear();},_=>s.sidebar = !on}
  if let Err(e)=s.db.set_pref(key,u32::from(!on)){s.alert=Some(e.to_string())}cx.notify()
  })))).child(Self::link(Panel::Profile,I::Settings2,cx))
 },
