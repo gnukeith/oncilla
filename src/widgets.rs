@@ -302,6 +302,23 @@ pub fn gallery(id: i64, cards: &[Card]) -> Div {
 mod tests {
     use super::{Position, places, proxy_url};
     #[test]
+    fn location_is_bound_to_the_interactive_bot_and_chat() {
+        let db = crate::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let mut bot = db.bots().unwrap().remove(0);
+        let grant = || super::LocationGrant {
+            point: Position(51., 0.),
+            bot: 1,
+            chat: Some(3),
+        };
+        assert!(grant().consume(false, &bot, Some(3)).is_none());
+        bot.search = true;
+        assert!(grant().consume(false, &bot, Some(3)).is_some());
+        assert!(grant().consume(true, &bot, Some(3)).is_none());
+        assert!(grant().consume(false, &bot, None).is_none());
+        bot.id = 2;
+        assert!(grant().consume(false, &bot, Some(3)).is_none());
+    }
+    #[test]
     fn proxy_and_position() {
         for url in [
             "https://localhost/test",

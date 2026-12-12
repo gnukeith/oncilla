@@ -180,8 +180,9 @@ impl Oncilla {
         } else {
             self.attachment.clone()
         };
-        let thread = if scheduled {
-            chat.ok_or_else(|| anyhow::anyhow!("Missing scheduled conversation"))?
+        let (thread, question_id) = if scheduled {
+            let thread = chat.ok_or_else(|| anyhow::anyhow!("Missing scheduled conversation"))?;
+            (thread, thread)
         } else {
             self.db.send_image(
                 id,
@@ -201,6 +202,7 @@ impl Oncilla {
                 .and_then(|grant| grant.consume(scheduled, &bot, chat))
         };
         let turn = engine::Turn {
+            question_id,
             scheduled,
             position,
             image,

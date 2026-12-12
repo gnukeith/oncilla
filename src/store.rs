@@ -264,6 +264,7 @@ impl Store {
     #[cfg(test)]
     pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
         self.send_image(bot, false, chat, text, None)
+            .map(|(thread, _)| thread)
     }
     pub fn send_image(
         &mut self,
@@ -272,7 +273,7 @@ impl Store {
         chat: Option<i64>,
         text: &str,
         preview: Option<&[u8]>,
-    ) -> Result<i64> {
+    ) -> Result<(i64, i64)> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 16384,
             "Use a message between 1 byte and 16 KiB."
@@ -303,7 +304,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(chat.unwrap_or(id))
+        Ok((chat.unwrap_or(id), id))
     }
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
         self.entries(bot, chat, kind, None)
@@ -615,7 +616,7 @@ mod tests {
     fn media_is_chat_only_and_cleared_with_history() -> Result<()> {
         use crate::widgets::Card;
         let mut db = Store::init(Connection::open_in_memory()?)?;
-        let chat = db.send_image(1, false, None, "look", Some(b"preview"))?;
+        let (chat, _) = db.send_image(1, false, None, "look", Some(b"preview"))?;
         let card = Card {
             title: "Waffles".into(),
             url: "https://example.org/".into(),

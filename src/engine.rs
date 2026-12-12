@@ -13,6 +13,7 @@ use std::{
 use url::Url;
 
 pub struct Turn {
+    pub question_id: i64,
     pub scheduled: bool,
     pub position: Option<crate::widgets::Position>,
     pub image: Option<crate::photo::Attachment>,
@@ -262,6 +263,13 @@ impl Turn {
             !self.scheduled || (self.position.is_none() && self.image.is_none()),
             "Scheduled tasks cannot use composer attachments."
         );
+        // Never substitute another writer's latest message in a search or DM.
+        let text = &self
+            .history
+            .last()
+            .filter(|e| e.id == self.question_id && e.kind == "user")
+            .context("The conversation changed before the request could be sent.")?
+            .body;
         let agent = client();
         let mut system = self.bot.system();
         if let Some(skill) = self.skill {
@@ -271,7 +279,6 @@ impl Turn {
         for note in self.memory.iter().take(12) {
             system.push_str(&format!("\nUser memory: {}", note.body));
         }
-        let text = &self.history.last().context("Missing message.")?.body;
         let mut sources = String::new();
         let mut cards = vec![];
         let mut context = String::new();
@@ -521,6 +528,46 @@ mod tests {
             assert!(!safe_name(s));
         }
     }
+    #[test]
+    fn unauthorized_turns_abort_before_search_or_delegation() -> Result<()> {
+        let mut db = crate::Store::init(rusqlite::Connection::open_in_memory()?)?;
+        let mut bots = db.bots()?;
+        let mut bot = bots.remove(0);
+        bot.search = true;
+        let id = db.send(1, None, "selected question")?;
+        let (history, memory) = db.context(&bot, id)?;
+        let peer = bots.remove(0);
+        let hosted = Bot {
+            hosted: true,
+            ..peer.clone()
+        };
+        for (question_id, scheduled, other) in [
+            (id, false, hosted),
+            (id, false, bot.clone()),
+            (id, true, peer.clone()),
+            (id + 1, false, peer),
+        ] {
+            let turn = Turn {
+                question_id,
+                scheduled,
+                bot: bot.clone(),
+                peer: Some(other),
+                history: history.clone(),
+                memory: memory.clone(),
+                mode: Mode::Chat,
+                image: None,
+                position: None,
+                dev: false,
+                skill: None,
+            };
+            assert!(
+                turn.run(|_, _| panic!("unexpected external action"))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn bounded_research() {
         assert_eq!(queries("topic", true).len(), 3);
