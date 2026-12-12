@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod engine;
 mod panels;
+mod photo;
 mod plugins;
 mod session;
 mod stream;
@@ -60,7 +61,16 @@ fn section(label: &'static str) -> Div {
 
 impl Bot {
     fn avatar(&self, n: f32) -> Div {
-        let (color, glyph) = match self.avatar {
+        if let Some(image) = &self.photo {
+            return row()
+                .size(px(n))
+                .flex_shrink_0()
+                .child(img(image.clone()).size(px(n)).rounded_full());
+        }
+        Self::preset(self.avatar, n)
+    }
+    fn preset(avatar: u32, n: f32) -> Div {
+        let (color, glyph) = match avatar {
             0 => (MINT, mark(n * 0.68)),
             1 => (0xbcb3ff, icon(I::Telescope, n * 0.59)),
             3 => (0x96ccff, icon(I::Globe, n * 0.58)),
@@ -304,7 +314,10 @@ impl Oncilla {
                 button("activity")
                     .h(px(40.))
                     .gap_2()
-                    .child(icon(I::Bot, 21.).text_color(rgb(MINT)))
+                    .when(bot.photo.is_some(), |d| d.child(bot.avatar(24.)))
+                    .when(bot.photo.is_none(), |d| {
+                        d.child(icon(I::Bot, 21.).text_color(rgb(MINT)))
+                    })
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)

@@ -80,6 +80,7 @@ impl Oncilla {
                 rules: String::new(),
                 prompt: String::new(),
                 avatar: 1,
+                photo: None,
                 model: b.model.clone(),
                 hosted: false,
                 search: false,
@@ -193,14 +194,11 @@ impl Oncilla {
                     }
                 }))
         };
-        match p{
+        match p {
  Panel::Profile|Panel::Create=> {
 content
  .child(section("Identity"))
- .child(row().gap_2().children((0..5u32).map(|avatar|{
- let b=Bot{avatar,..self.edit.clone()};
- button(("avatar",avatar as usize)).size(px(40.)).px_0().rounded_full().when(self.edit.avatar==avatar,|d|d.border_1().border_color(rgb(TEXT))).child(b.avatar(30.)).on_click(cx.listener(move|s,_,_,cx|{s.edit.avatar=avatar;cx.notify()}))
- })))
+ .child(self.picture_controls(cx))
  .child(Input::new(&self.fields[0]))
  .child(section("Model")).child(Input::new(&self.fields[1]))
  .child(setting("Hosted provider",self.edit.hosted).on_click(cx.listener(|s,_,_,cx|{s.edit.hosted = !s.edit.hosted;cx.notify()})))

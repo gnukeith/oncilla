@@ -12,6 +12,7 @@ pub struct Bot {
     pub name: String,
     pub model: String,
     pub avatar: u32,
+    pub photo: Option<crate::photo::Photo>,
     pub rules: String,
     pub prompt: String,
     pub hosted: bool,
@@ -60,6 +61,7 @@ impl Store {
  ")?;
         for (field, definition) in [
             ("search", "INTEGER NOT NULL DEFAULT 0"),
+            ("photo", "BLOB"),
             ("prompt", "TEXT NOT NULL DEFAULT ''"),
         ] {
             if !db
@@ -103,7 +105,7 @@ impl Store {
         Ok(self
             .0
             .prepare(
-                "SELECT id,name,model,avatar,rules,hosted,search,prompt FROM bots ORDER BY id",
+                "SELECT id,name,model,avatar,rules,hosted,search,prompt,photo FROM bots ORDER BY id",
             )?
             .query_map([], |r| {
                 Ok(Bot {
@@ -115,6 +117,7 @@ impl Store {
                     hosted: r.get(5)?,
                     search: r.get(6)?,
                     prompt: r.get(7)?,
+                    photo:r.get::<_,Option<Vec<u8>>>(8)?.map(|bytes|std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png,bytes))),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -138,13 +141,20 @@ impl Store {
         );
         ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
         Ok(self.0.query_row(
-            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt)
- VALUES(NULLIF(?,0),?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo)
+ VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
  model=excluded.model,avatar=excluded.avatar,rules=excluded.rules,hosted=excluded.hosted,
- search=excluded.search,prompt=excluded.prompt RETURNING id",
+ search=excluded.search,prompt=excluded.prompt,photo=excluded.photo RETURNING id",
             params![
-                bot.id, bot.name, bot.model, bot.avatar, bot.rules, bot.hosted, bot.search,
-                bot.prompt
+                bot.id,
+                bot.name,
+                bot.model,
+                bot.avatar,
+                bot.rules,
+                bot.hosted,
+                bot.search,
+                bot.prompt,
+                bot.photo.as_ref().map(|im| im.bytes.as_slice())
             ],
             |r| r.get(0),
         )?)
