@@ -53,7 +53,8 @@ impl Oncilla {
         if self.pending.len() >= 4 {
             return Ok(());
         }
-        if let Some((task, bot)) = self.db.next(store::now(), &self.pending)? {
+        let now = store::now();
+        if let Some((task, bot)) = self.db.next(now, &self.pending)? {
             if !self.bots.iter().any(|b| b.id == bot) {
                 self.bots = self.db.bots()?;
             }
@@ -63,10 +64,10 @@ impl Oncilla {
                 .find(|b| b.id == bot)
                 .ok_or_else(|| anyhow::anyhow!("Unknown bot"))?
                 .clone();
-            if let Some(chat) = self.db.claim(bot, task)? {
+            if let Some(chat) = self.db.claim(&profile, task, now)? {
                 self.launch(profile, Some(chat), "", true, cx)?;
-                self.refresh(cx);
             }
+            self.refresh(cx);
         }
         Ok(())
     }
@@ -188,14 +189,24 @@ impl Oncilla {
                 image.as_ref().map(|a| a.preview.bytes.as_slice()),
             )?
         };
+        let history = self.db.recent(id, Some(thread), "context")?;
+        let memory = self.db.recent(id, None, "memory")?;
+        let position = if scheduled {
+            None
+        } else {
+            self.position
+                .take()
+                .and_then(|grant| grant.consume(scheduled, &bot, chat))
+        };
         let turn = engine::Turn {
-            position: if scheduled { None } else { self.position },
+            scheduled,
+            position,
             image,
             dev: self.dev,
             bot,
             mode,
-            history: self.db.recent(id, Some(thread), "context")?,
-            memory: self.db.recent(id, None, "memory")?,
+            history,
+            memory,
             skill: if scheduled {
                 None
             } else {

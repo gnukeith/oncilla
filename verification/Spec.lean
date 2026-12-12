@@ -5,18 +5,42 @@ public import Trusted.MirSemantics
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
 
-def call (primary approved isLocal manual : Bool) : Query :=
-  { args := [.bool primary, .bool approved, .bool isLocal, .bool manual] }
+abbrev Policy := Bool → Bool → Bool → Bool → Bool
 
-def expected (primary approved isLocal manual : Bool) : TerminalOut :=
-  .returned ⟨.bool (if manual then false else if primary then if isLocal then approved else false else false), ⟨[]⟩⟩
+def dispatch (primary approved isLocal manual : Bool) : Bool :=
+  if manual then false else if primary then if isLocal then approved else false else false
+
+def approve (sameRequest samePanel sameModel busy : Bool) : Bool :=
+  if busy then false else if sameRequest then if samePanel then sameModel else false else false
+
+def delegate (scheduled self hosted peerHosted : Bool) : Bool :=
+  if scheduled then false else if self then false else if hosted then peerHosted else !peerHosted
+
+def task (wasHosted hosted hadSearch search : Bool) : Bool :=
+  if wasHosted != hosted then false else if search then hadSearch else true
+
+def position (scheduled search sameBot sameChat : Bool) : Bool :=
+  if scheduled then false else if search then if sameBot then sameChat else false else false
+
+def call (a b c d : Bool) : Query :=
+  { args := [.bool a, .bool b, .bool c, .bool d] }
+
+def expected (allowed : Bool) : TerminalOut :=
+  .returned ⟨.bool allowed, ⟨[]⟩⟩
+
+noncomputable def rule (p : Program) (id : Nat) (f : Policy) : Prop :=
+  ∀ a b c d : Bool,
+    let entry := entryProgForBody p id
+    let q := call a b c d
+    let result := expected (f a b c d)
+    SatisfiesPost entry q (fun out => out = result) ∧
+      (¬ Diverges entry q) ∧ Behavior entry q result
 
 noncomputable def gate (p : Program) : Prop :=
-  ∀ primary approved isLocal manual : Bool,
-    let entry := entryProgForBody p 0
-    let q := call primary approved isLocal manual
-    SatisfiesPost entry q (fun out => out = expected primary approved isLocal manual) ∧
-      (¬ Diverges entry q) ∧ Behavior entry q (expected primary approved isLocal manual)
+  p.bodies.map Body.identity = [
+    "rust-path-v1::may_dispatch", "rust-path-v1::may_approve", "rust-path-v1::may_delegate",
+    "rust-path-v1::may_run_task", "rust-path-v1::may_share_position"] ∧
+  rule p 0 dispatch ∧ rule p 1 approve ∧ rule p 2 delegate ∧ rule p 3 task ∧ rule p 4 position
 
 noncomputable def specs : Specs := ⟨fun _ _ => True, gate⟩
 end Spec

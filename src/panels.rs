@@ -133,6 +133,10 @@ impl Oncilla {
         let id = self.bot().id;
         match p {
             Panel::Profile | Panel::Create => {
+                ensure!(
+                    p == Panel::Create || !self.pending.contains(&id),
+                    "Wait for the bot to finish before changing its profile."
+                );
                 self.edit.name = value(0);
                 self.edit.model = value(1);
                 self.edit.rules = value(2);
@@ -153,6 +157,7 @@ impl Oncilla {
                 let saved = self.db.save(&self.edit)?;
                 self.edit.id = saved;
                 self.reset_position();
+                self.peer = None;
                 self.bots = self.db.bots()?;
                 self.db
                     .publish(saved)
@@ -169,7 +174,7 @@ impl Oncilla {
                 );
                 self.db.append(id, None, "memory", &text)?;
             }
-            Panel::Schedule => self.db.schedule(id, &value(0), value(1).parse()?)?,
+            Panel::Schedule => self.db.schedule(self.bot(), &value(0), value(1).parse()?)?,
             _ => {}
         }
         Ok(())

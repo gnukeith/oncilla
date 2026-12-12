@@ -6,7 +6,7 @@
     "crate_name": "oncilla_gate",
     "source_files": ["gate.rs"]
   },
-  "scope": { "kind": "selected_unit", "roots": ["may_dispatch"] },
+  "scope": { "kind": "crate" },
   "proof": {
     "source_root": ".",
     "sources": [

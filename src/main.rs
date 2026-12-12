@@ -138,7 +138,7 @@ struct Oncilla {
     dev: bool,
     formula: Option<math::Formula>,
     motion: bool,
-    position: Option<widgets::Position>,
+    position: Option<widgets::LocationGrant>,
     locating: bool,
     location_epoch: u64,
     attachment: Option<photo::Attachment>,

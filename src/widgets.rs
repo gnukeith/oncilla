@@ -24,6 +24,24 @@ impl Position {
         format!("https://www.openstreetmap.org/?mlat={a}&mlon={b}#map=16/{a}/{b}")
     }
 }
+// Non-cloneable consent. Consume it when constructing the next interactive turn.
+pub(super) struct LocationGrant {
+    point: Position,
+    bot: i64,
+    chat: Option<i64>,
+}
+impl LocationGrant {
+    pub fn consume(self, scheduled: bool, bot: &Bot, chat: Option<i64>) -> Option<Position> {
+        oncilla_gate::may_share_position(
+            scheduled,
+            bot.search,
+            bot.id == self.bot,
+            chat == self.chat,
+        )
+        .then_some(self.point)
+    }
+}
+
 async fn location() -> Result<Position> {
     use ashpd::desktop::location::{Accuracy, CreateSessionOptions, LocationProxy};
     use futures_lite::{StreamExt, future};
@@ -64,6 +82,7 @@ impl Oncilla {
         self.locating = true;
         self.menu = false;
         let epoch = self.location_epoch;
+        let (bot, chat) = (self.bot().id, self.chat_id);
         let task = cx.background_spawn(location());
         cx.spawn(async move |view, cx| {
             let result = task.await;
@@ -74,7 +93,7 @@ impl Oncilla {
                 s.locating = false;
                 match result {
                     Ok(point) => {
-                        s.position = Some(point);
+                        s.position = Some(LocationGrant { point, bot, chat });
                         s.alert = None
                     }
                     Err(_) => {

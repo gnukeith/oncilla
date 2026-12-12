@@ -111,12 +111,20 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE bots ADD COLUMN {field} {definition}"))?;
             }
         }
-        if !db
-            .prepare("SELECT * FROM entries")?
-            .column_names()
-            .any(|name| name == "peer")
-        {
-            db.execute_batch("ALTER TABLE entries ADD COLUMN peer INTEGER REFERENCES bots(id);")?;
+        for (field, definition) in [
+            ("peer", "INTEGER REFERENCES bots(id)"),
+            ("was_hosted", "INTEGER CHECK(was_hosted IN (0,1))"),
+            ("had_search", "INTEGER CHECK(had_search IN (0,1))"),
+        ] {
+            if !db
+                .prepare("SELECT * FROM entries")?
+                .column_names()
+                .any(|name| name == field)
+            {
+                db.execute_batch(&format!(
+                    "ALTER TABLE entries ADD COLUMN {field} {definition}"
+                ))?;
+            }
         }
         db.execute_batch(
             "UPDATE bots SET identity=CASE WHEN id<=3 THEN printf('%032x',id) ELSE lower(hex(randomblob(16))) END WHERE identity IS NULL;
@@ -355,14 +363,14 @@ impl Store {
         }
         Ok(entries)
     }
-    pub fn schedule(&self, bot: i64, body: &str, minutes: i64) -> Result<()> {
+    pub fn schedule(&self, bot: &Bot, body: &str, minutes: i64) -> Result<()> {
         ensure!(
             (1..=525600).contains(&minutes) && !body.trim().is_empty() && body.len() <= 4096,
             "Enter a task and a delay of 1–525600 minutes."
         );
         self.0.execute(
-            "INSERT INTO entries(bot,kind,body,due) VALUES(?,'task',?,?)",
-            params![bot, body, now() + minutes * 60],
+            "INSERT INTO entries(bot,kind,body,due,was_hosted,had_search) VALUES(?,'task',?,?,?,?)",
+            params![bot.id, body, now() + minutes * 60, bot.hosted, bot.search],
         )?;
         Ok(())
     }
@@ -383,22 +391,38 @@ impl Store {
     }
 
     // Keep the task until its prompt has been copied into durable chat history.
-    pub fn claim(&mut self, bot: i64, task: i64) -> Result<Option<i64>> {
-        let tx = self.0.transaction()?;
-        let thread = tx
-            .query_row(
-                "INSERT INTO entries(bot,kind,body)
-          SELECT bot,'user',body FROM entries WHERE id=? AND bot=? AND kind='task' RETURNING id",
-                [task, bot],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?;
-        if let Some(thread) = thread {
-            tx.execute("UPDATE entries SET chat=id WHERE id=?", [thread])?;
-            tx.execute("UPDATE entries SET kind='event',chat=?,due=NULL,at=unixepoch(),body='Scheduled task started' WHERE id=?",[thread,task])?;
+    pub fn claim(&mut self, bot: &Bot, task: i64, at: i64) -> Result<Option<i64>> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let policy = tx.query_row(
+            "SELECT was_hosted,had_search FROM entries WHERE id=? AND bot=? AND kind='task' AND due<=?",
+            params![task, bot.id, at],
+            |r| Ok((r.get::<_, Option<bool>>(0)?, r.get::<_, Option<bool>>(1)?)),
+        ).optional()?;
+        let Some(policy) = policy else {
+            return Ok(None);
+        };
+        if !matches!(policy, (Some(hosted), Some(search))
+            if oncilla_gate::may_run_task(hosted, bot.hosted, search, bot.search))
+        {
+            tx.execute(
+                "UPDATE entries SET kind='event', due=NULL, at=unixepoch(),
+                 body='Task skipped. Review permissions and reschedule. ' || body WHERE id=?",
+                [task],
+            )?;
+            tx.commit()?;
+            return Ok(None);
         }
+        tx.execute(
+            "INSERT INTO entries(bot,kind,body,was_hosted) SELECT bot,'user',body,was_hosted FROM entries WHERE id=?",
+            [task],
+        )?;
+        let thread = tx.last_insert_rowid();
+        tx.execute("UPDATE entries SET chat=id WHERE id=?", [thread])?;
+        tx.execute("UPDATE entries SET kind='event',chat=?,due=NULL,at=unixepoch(),body='Scheduled task started' WHERE id=?",[thread,task])?;
         tx.commit()?;
-        Ok(thread)
+        Ok(Some(thread))
     }
     pub fn remove(&self, bot: i64, id: i64) -> Result<bool> {
         Ok(self.0.execute(
@@ -550,16 +574,46 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn tasks_cannot_gain_new_network_permissions() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let profile = db.bots()?.remove(0);
+        let later = now() + 130;
+        for (hosted, search) in [(true, false), (false, true), (true, true)] {
+            db.schedule(&profile, "private task", 1)?;
+            let (task, _) = db.next(later, &Default::default())?.unwrap();
+            let changed = Bot {
+                hosted,
+                search,
+                ..profile.clone()
+            };
+            assert!(db.claim(&changed, task, later)?.is_none());
+            assert!(db.next(later, &Default::default())?.is_none());
+        }
+        db.append(1, None, "task", "legacy")?;
+        db.0.execute("UPDATE entries SET due=0 WHERE kind='task'", [])?;
+        let (task, _) = db.next(later, &Default::default())?.unwrap();
+        assert!(db.claim(&profile, task, later)?.is_none());
+        assert!(db.recent(1, None, "history")?.is_empty());
+        let skipped = db.recent(1, None, "activity")?;
+        assert_eq!(skipped.len(), 4);
+        assert!(skipped.iter().all(|e| e.body.starts_with("Task skipped")));
+        Ok(())
+    }
+
+    #[test]
     fn claim_once() -> Result<()> {
         let mut db = Store::init(Connection::open_in_memory()?)?;
-        db.schedule(2, "remind me", 2)?;
+        let bots = db.bots()?;
+        let later = now() + 130;
+        db.schedule(&bots[1], "remind me", 2)?;
         let busy = Default::default();
         assert!(db.next(now(), &busy)?.is_none());
         assert!(db.next(now() + 130, &[2].into())?.is_none());
         let (id, bot) = db.next(now() + 130, &busy)?.unwrap();
-        assert!(db.claim(1, id)?.is_none());
-        let chat = db.claim(bot, id)?.unwrap();
-        assert!(db.claim(bot, id)?.is_none());
+        assert!(db.claim(&bots[0], id, later)?.is_none());
+        assert!(db.claim(&bots[1], id, now())?.is_none());
+        let chat = db.claim(&bots[1], id, later)?.unwrap();
+        assert!(db.claim(&bots[1], id, later)?.is_none());
         assert_eq!(
             db.recent(bot, Some(chat), "chat")?[0].body.as_ref(),
             "remind me"

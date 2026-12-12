@@ -5352,6 +5352,7 @@ dependencies = [
  "image",
  "latex-rust",
  "markdown",
+ "oncilla-gate",
  "pangocairo",
  "rquickjs",
  "rusqlite",
@@ -5363,6 +5364,10 @@ dependencies = [
  "ureq",
  "url",
 ]
+
+[[package]]
+name = "oncilla-gate"
+version = "0.1.0"
 
 [[package]]
 name = "oo7"

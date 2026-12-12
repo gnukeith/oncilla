@@ -242,7 +242,7 @@ impl Oncilla {
             .then_some(Inspection(()))
     }
     fn authorized(&self, requested: bool) -> bool {
-        engine::gate::may_dispatch(
+        oncilla_gate::may_dispatch(
             self.bot().id == 1,
             requested,
             !self.bot().hosted,
@@ -511,11 +511,14 @@ impl Oncilla {
     }
     fn approve(&mut self, displayed: &Arc<Proposal>, cx: &mut Context<Self>) {
         let exact_request = self.tools.review.as_ref().is_some_and(|current| {
-            Arc::ptr_eq(current, displayed)
-                && self.panel == Some(current.panel)
-                && self.bot().model == current.bot.model
+            oncilla_gate::may_approve(
+                Arc::ptr_eq(current, displayed),
+                self.panel == Some(current.panel),
+                self.bot().model == current.bot.model,
+                self.pending.contains(&1) || self.tools.busy.is_some(),
+            )
         });
-        if !self.authorized(exact_request) || self.pending.contains(&1) {
+        if !self.authorized(exact_request) {
             return;
         }
         let Some(r) = self.tools.review.take() else {
