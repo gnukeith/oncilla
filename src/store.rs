@@ -307,6 +307,9 @@ impl Store {
         Ok((chat.unwrap_or(id), id))
     }
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
+        if kind == "chat" {
+            return self.page(bot, chat, None).map(|(rows, _)| rows);
+        }
         self.entries(bot, chat, kind, None)
     }
 
