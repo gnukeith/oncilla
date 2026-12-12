@@ -1,3 +1,4 @@
+mod profiles;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -28,6 +29,18 @@ pub struct Entry {
 pub struct Store(Connection);
 pub fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
+}
+fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.trim().is_empty()
+            && name.chars().count() <= 32
+            && !name
+                .chars()
+                .any(|c| c.is_control()
+                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
+        "Choose a visible name of 1–32 characters."
+    );
+    Ok(())
 }
 impl Store {
     pub fn open() -> Result<Self> {
@@ -82,6 +95,7 @@ impl Store {
         for (field, definition) in [
             ("search", "INTEGER NOT NULL DEFAULT 0"),
             ("photo", "BLOB"),
+            ("identity", "TEXT"),
             ("prompt", "TEXT NOT NULL DEFAULT ''"),
         ] {
             if !db
@@ -100,7 +114,9 @@ impl Store {
             db.execute_batch("ALTER TABLE entries ADD COLUMN peer INTEGER REFERENCES bots(id);")?;
         }
         db.execute_batch(
-            "CREATE INDEX IF NOT EXISTS first_messages ON entries(bot,id) WHERE chat=id;
+            "UPDATE bots SET identity=CASE WHEN id<=3 THEN printf('%032x',id) ELSE lower(hex(randomblob(16))) END WHERE identity IS NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS identities ON bots(identity);
+         CREATE INDEX IF NOT EXISTS first_messages ON entries(bot,id) WHERE chat=id;
          CREATE INDEX IF NOT EXISTS scheduled ON entries(bot,due) WHERE due IS NOT NULL;
          CREATE INDEX IF NOT EXISTS expiry ON entries(bot,at);
          CREATE INDEX IF NOT EXISTS inbox ON entries(peer,id) WHERE peer IS NOT NULL;
@@ -143,12 +159,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn save(&self, bot: &Bot) -> Result<i64> {
-        ensure!(
-            !bot.name.trim().is_empty()
-                && bot.name.chars().count() <= 32
-                && !bot.name.contains(char::is_control),
-            "Enter a bot name of 1–32 characters."
-        );
+        validate_name(&bot.name)?;
         ensure!(
             !bot.model.trim().is_empty()
                 && bot.model.len() <= 100
@@ -161,8 +172,8 @@ impl Store {
         );
         ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
         Ok(self.0.query_row(
-            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo)
- VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo,identity)
+ VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
  model=excluded.model,avatar=excluded.avatar,rules=excluded.rules,hosted=excluded.hosted,
  search=excluded.search,prompt=excluded.prompt,photo=excluded.photo RETURNING id",
             params![

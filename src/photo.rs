@@ -8,7 +8,7 @@ use std::{
 };
 pub type Photo = Arc<Image>;
 
-fn thumbnail(input: &[u8]) -> Result<Photo> {
+pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
     let mut reader = ImageReader::new(Cursor::new(input)).with_guessed_format()?;
     ensure!(
         matches!(

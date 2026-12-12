@@ -692,6 +692,9 @@ fn main() -> anyhow::Result<()> {
     }
     std::sync::LazyLock::force(&session::OFFSET);
     let db = Store::open()?;
+    if let Err(error) = db.load_profiles() {
+        eprintln!("Profile import skipped: {error}");
+    }
     let bots = db.bots()?;
     gpui_kit::application()
         .with_assets(assets::AllAssets)

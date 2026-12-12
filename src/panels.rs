@@ -140,7 +140,11 @@ impl Oncilla {
                     );
                 }
                 let saved = self.db.save(&self.edit)?;
+                self.edit.id = saved;
                 self.bots = self.db.bots()?;
+                self.db
+                    .publish(saved)
+                    .map_err(|e| anyhow::anyhow!("Profile saved locally. Sharing failed · {e}"))?;
                 if p == Panel::Create {
                     self.active = self.bots.iter().position(|b| b.id == saved).unwrap_or(0);
                 }

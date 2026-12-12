@@ -5170,6 +5170,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "close_fds",
  "gpui-kit",
  "image",
@@ -5178,6 +5179,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "time",
  "ureq",
  "url",
