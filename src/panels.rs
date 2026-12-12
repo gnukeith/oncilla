@@ -152,6 +152,7 @@ impl Oncilla {
                 }
                 let saved = self.db.save(&self.edit)?;
                 self.edit.id = saved;
+                self.reset_position();
                 self.bots = self.db.bots()?;
                 self.db
                     .publish(saved)

@@ -24,6 +24,7 @@ pub struct Entry {
     pub id: i64,
     pub kind: String,
     pub body: gpui_kit::SharedString,
+    pub cards: Vec<crate::widgets::Card>,
     pub preview: Option<crate::photo::Photo>,
     pub stamp: gpui_kit::SharedString,
 }
@@ -88,6 +89,8 @@ impl Store {
  CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'qwen3:8b', avatar INTEGER NOT NULL, rules TEXT NOT NULL DEFAULT '', hosted INTEGER NOT NULL DEFAULT 0, search INTEGER NOT NULL DEFAULT 0);
  INSERT OR IGNORE INTO bots(id,name,avatar,rules) VALUES(1,'Oncilla',0,''),(2,'Researcher',1,'Distinguish evidence from inference. Cite only sources you have seen.'),(3,'Writer',2,'Write clear prose in the user’s voice.');
  CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL REFERENCES bots(id), chat INTEGER, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER);
+ CREATE TABLE IF NOT EXISTS cards(entry INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, title TEXT NOT NULL,url TEXT NOT NULL, image BLOB);
+ CREATE INDEX IF NOT EXISTS on_entry ON cards(entry);
  CREATE TABLE IF NOT EXISTS attachments(entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, preview BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS timeline ON entries(bot,chat,id);
  CREATE INDEX IF NOT EXISTS by_kind ON entries(bot,kind,id);
@@ -199,6 +202,33 @@ impl Store {
         )?;
         Ok(self.0.last_insert_rowid())
     }
+    pub fn append_cards(
+        &self,
+        bot: i64,
+        chat: i64,
+        kind: &str,
+        body: &str,
+        cards: &[crate::widgets::Card],
+    ) -> Result<i64> {
+        if cards.is_empty() {
+            return self.append(bot, Some(chat), kind, body);
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let id = self.append(bot, Some(chat), kind, body)?;
+        for card in cards {
+            tx.execute(
+                "INSERT INTO cards VALUES(?,?,?,?)",
+                params![
+                    id,
+                    card.title,
+                    card.url,
+                    card.image.as_ref().map(|im| im.bytes.as_slice())
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
     pub fn dm(&self, bot: i64, chat: i64, peer: i64, kind: &str, text: &str) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
@@ -280,6 +310,7 @@ impl Store {
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     body: r.get::<_, String>(2)?.into(),
+                    cards: vec![],
                     preview: if kind == "chat" {
                         r.get::<_, Option<Vec<u8>>>(4)?.map(|data| {
                             std::sync::Arc::new(gpui_kit::Image::from_bytes(
@@ -296,6 +327,31 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         if matches!(kind, "chat" | "context") {
             entries.reverse();
+        }
+        if kind == "chat"
+            && let (Some(first), Some(last)) = (entries.first(), entries.last())
+        {
+            let mut query = self.0.prepare_cached(
+                "SELECT entry,title,url,image FROM cards JOIN entries ON entry=id
+                 WHERE bot=? AND chat IS ? AND entry BETWEEN ? AND ? ORDER BY entry,cards.rowid",
+            )?;
+            let mut rows = query.query(params![bot, chat, first.id, last.id])?;
+            while let Some(r) = rows.next()? {
+                let entry: i64 = r.get(0)?;
+                if let Ok(index) = entries.binary_search_by_key(&entry, |e| e.id) {
+                    let image = r.get::<_, Option<Vec<u8>>>(3)?.map(|data| {
+                        std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                            gpui_kit::ImageFormat::Jpeg,
+                            data,
+                        ))
+                    });
+                    entries[index].cards.push(crate::widgets::Card {
+                        title: r.get(1)?,
+                        url: r.get(2)?,
+                        image,
+                    });
+                }
+            }
         }
         Ok(entries)
     }
@@ -460,6 +516,37 @@ mod tests {
         db.clear(1, 0)?;
         assert!(db.recent(1, None, "history")?.is_empty());
         assert_eq!(db.recent(2, None, "memory")?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn media_is_chat_only_and_cleared_with_history() -> Result<()> {
+        use crate::widgets::Card;
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let chat = db.send_image(1, None, "look", Some(b"preview"))?;
+        let card = Card {
+            title: "Waffles".into(),
+            url: "https://example.org/".into(),
+            image: Some(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Jpeg,
+                b"waffle".to_vec(),
+            ))),
+        };
+        db.append_cards(1, chat, "assistant", "response", &[card])?;
+        let history = db.recent(1, Some(chat), "chat")?;
+        assert_eq!(history[0].preview.as_ref().unwrap().bytes, b"preview");
+        assert_eq!(history[1].cards[0].image.as_ref().unwrap().bytes, b"waffle");
+        assert!(
+            db.recent(1, Some(chat), "context")?
+                .iter()
+                .all(|e| e.preview.is_none() && e.cards.is_empty())
+        );
+        assert!(db.recent(2, Some(chat), "chat")?.is_empty());
+        db.clear(1, 1)?;
+        for table in ["attachments", "cards"] {
+            let count: i64 =
+                db.0.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            assert_eq!(count, 0);
+        }
         Ok(())
     }
     #[test]

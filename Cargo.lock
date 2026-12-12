@@ -5341,10 +5341,13 @@ name = "oncilla"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel",
+ "async-io",
  "base64 0.22.1",
  "cairo-rs",
  "close_fds",
+ "futures-lite",
  "gpui-kit",
  "image",
  "latex-rust",

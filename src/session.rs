@@ -88,6 +88,7 @@ impl Oncilla {
     }
     pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
         self.remove_attachment();
+        self.reset_position();
         self.chat_id = id;
         self.mode = Mode::Chat;
         self.skill = None;
@@ -125,7 +126,7 @@ impl Oncilla {
     }
     pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self.draft.read(cx).value();
-        if self.decoding {
+        if self.decoding || self.locating {
             return;
         }
         let text = if text.trim().is_empty() && self.attachment.is_some() {
@@ -142,6 +143,7 @@ impl Oncilla {
                 self.draft
                     .update(cx, |input, cx| input.set_value("", w, cx));
                 self.remove_attachment();
+                self.reset_position();
                 self.peer = None;
                 self.menu = false;
                 self.refresh(cx);
@@ -187,6 +189,7 @@ impl Oncilla {
             )?
         };
         let turn = engine::Turn {
+            position: if scheduled { None } else { self.position },
             image,
             dev: self.dev,
             bot,
@@ -212,16 +215,16 @@ impl Oncilla {
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
             let result = turn.run(|kind, msg| {
-                let _ = tx.try_send((kind, msg.to_owned(), None));
+                let _ = tx.try_send((kind, msg.to_owned(), None, vec![]));
             });
             let _ = tx.try_send(match result {
-                Ok(reply) => ("assistant", reply.text, reply.metrics),
-                Err(err) => ("error", err.to_string(), None),
+                Ok((reply, cards)) => ("assistant", reply.text, reply.metrics, cards),
+                Err(err) => ("error", err.to_string(), None, vec![]),
             });
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok((kind, text, metrics)) = rx.recv().await {
+            while let Ok((kind, text, metrics, cards)) = rx.recv().await {
                 if view
                     .update(cx, |s, cx| {
                         if kind == "stream" {
@@ -236,14 +239,17 @@ impl Oncilla {
                             (Some(target), "dm" | "handoff") => {
                                 s.db.dm(id, thread, target, kind, &text)
                             }
-                            _ => s.db.append(id, Some(thread), kind, &text).map(|key| {
-                                if let Some(label) = metrics.filter(|_| s.dev) {
-                                    s.metrics.insert(key, label);
-                                    if s.metrics.len() > 60 {
-                                        s.metrics.pop_first();
-                                    }
-                                }
-                            }),
+                            _ => {
+                                s.db.append_cards(id, thread, kind, &text, &cards)
+                                    .map(|key| {
+                                        if let Some(label) = metrics.filter(|_| s.dev) {
+                                            s.metrics.insert(key, label);
+                                            if s.metrics.len() > 60 {
+                                                s.metrics.pop_first();
+                                            }
+                                        }
+                                    })
+                            }
                         };
                         if let Err(e) = stored {
                             s.alert = Some(e.to_string());

@@ -11,6 +11,7 @@ mod plugins;
 mod rich;
 mod session;
 mod stream;
+mod widgets;
 use panels::Panel;
 const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 mod store;
@@ -137,6 +138,9 @@ struct Oncilla {
     dev: bool,
     formula: Option<math::Formula>,
     motion: bool,
+    position: Option<widgets::Position>,
+    locating: bool,
+    location_epoch: u64,
     attachment: Option<photo::Attachment>,
     attachment_id: u64,
     decoding: bool,
@@ -171,6 +175,9 @@ impl Oncilla {
             attachment: None,
             attachment_id: 0,
             decoding: false,
+            position: None,
+            locating: false,
+            location_epoch: 0,
             motion: pref("Animate replies", true),
             dev: pref("Dev mode", false),
             metrics: Default::default(),
@@ -477,28 +484,39 @@ impl Oncilla {
     fn options(&self, cx: &mut Context<Self>) -> Div {
         let strip = row().justify_center().flex_wrap().gap_2();
         if self.menu {
-            return strip.children(
-                [Mode::Chat, Mode::Research, Mode::Study]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, mode)| {
-                        button(("mode", i))
+            return strip
+                .children(
+                    [Mode::Chat, Mode::Research, Mode::Study]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, mode)| {
+                            button(("mode", i))
+                                .rounded_full()
+                                .bg(rgb(TILE))
+                                .when(self.mode == mode, |d| d.text_color(rgb(MINT)))
+                                .child(icon(mode.image(), 16.))
+                                .child(if mode == Mode::Chat {
+                                    "Standard"
+                                } else {
+                                    mode.title()
+                                })
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.mode = mode;
+                                    s.menu = false;
+                                    cx.notify()
+                                }))
+                        }),
+                )
+                .when(self.bot().search && self.position.is_none(), |d| {
+                    d.child(
+                        button("locate")
                             .rounded_full()
                             .bg(rgb(TILE))
-                            .when(self.mode == mode, |d| d.text_color(rgb(MINT)))
-                            .child(icon(mode.image(), 16.))
-                            .child(if mode == Mode::Chat {
-                                "Standard"
-                            } else {
-                                mode.title()
-                            })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.mode = mode;
-                                s.menu = false;
-                                cx.notify()
-                            }))
-                    }),
-            );
+                            .child(icon(I::MapPin, 15.))
+                            .child("Share area with Brave once")
+                            .on_click(cx.listener(|s, _, _, cx| s.locate(cx))),
+                    )
+                });
         }
         strip
     }
@@ -618,6 +636,9 @@ impl Oncilla {
                                                 )
                                             }),
                                     )
+                                    .when(!entry.cards.is_empty(), |d| {
+                                        d.child(widgets::gallery(entry.id, &entry.cards))
+                                    })
                                     .when_some(entry.preview.as_ref(), |d, im| {
                                         d.child(
                                             img(im.clone())
@@ -680,6 +701,23 @@ impl Oncilla {
                 d.child(div().text_color(rgb(0xffadab)).child(text))
             })
             .when(self.menu, |d| d.child(self.options(cx)))
+            .when(self.locating || self.position.is_some(), |d| {
+                d.child(
+                    button("forget-location")
+                        .text_color(rgb(MINT))
+                        .child(icon(I::MapPin, 15.))
+                        .child(if self.locating {
+                            "Waiting for location permission…"
+                        } else {
+                            "Approximate area · next Brave search only"
+                        })
+                        .child(icon(I::X, 14.))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.reset_position();
+                            cx.notify()
+                        })),
+                )
+            })
             .when(self.skill.is_some() || self.peer.is_some(), |d| {
                 d.child(
                     row()
