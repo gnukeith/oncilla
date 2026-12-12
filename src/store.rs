@@ -157,10 +157,18 @@ impl Store {
         Ok(self.0.last_insert_rowid())
     }
     pub fn dm(&self, bot: i64, chat: i64, peer: i64, kind: &str, text: &str) -> Result<()> {
-        self.0.execute(
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO entries(bot,chat,peer,kind,body) VALUES(?,?,?,?,?)",
             params![bot, chat, peer, kind, text],
         )?;
+        if kind == "handoff" {
+            // Receipt contains only a bot ID. The original text belongs to Activity.
+            tx.execute("INSERT INTO entries(bot,chat,peer,kind,body)
+             VALUES(?1,(SELECT max(id) FROM entries WHERE bot=?1 AND chat=id),?2,'received',CAST(?2 AS TEXT))",
+             [peer, bot])?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
@@ -176,6 +184,10 @@ impl Store {
         let id = tx.last_insert_rowid();
         if chat.is_none() {
             tx.execute("UPDATE entries SET chat=id WHERE id=?", [id])?;
+            tx.execute(
+                "UPDATE entries SET chat=? WHERE bot=? AND chat IS NULL AND kind='received'",
+                [id, bot],
+            )?;
         }
         tx.commit()?;
         Ok(chat.unwrap_or(id))
@@ -183,7 +195,7 @@ impl Store {
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
         let sql = match kind {
             "chat" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant','error','handoff') ORDER BY id DESC LIMIT 60"
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
             }
             "history" => {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
@@ -289,7 +301,12 @@ mod tests {
     fn shared_direct_messages_are_not_peer_chat_history() -> Result<()> {
         let mut db = Store::init(Connection::open_in_memory()?)?;
         let thread = db.send(1, None, "hello")?;
+        db.dm(1, thread, 2, "handoff", "2")?;
         db.dm(1, thread, 2, "dm", "advice")?;
+        let inbox = db.recent(2, None, "chat")?;
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].kind, "received");
+        assert_eq!(inbox[0].body, "1");
         assert_eq!(db.recent(2, None, "activity")?.len(), 1);
         assert!(db.recent(2, Some(thread), "chat")?.is_empty());
         db.clear(2, 0)?;
