@@ -72,6 +72,9 @@ fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
 impl Oncilla {
     pub(super) fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = Some(p);
+        if p == Panel::Computer && self.bot().id == 1 && self.screen.is_none() {
+            self.screen = display::Screen::start(cx)
+        }
         if p == Panel::Apps {
             self.configure_apps();
         }

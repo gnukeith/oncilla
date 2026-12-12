@@ -13,7 +13,7 @@ use std::{
 use url::Url;
 
 #[path = "../verification/gate.rs"]
-mod gate;
+pub(super) mod gate;
 
 pub struct Turn {
     pub bot: Bot,
@@ -320,7 +320,7 @@ impl Turn {
 
 pub fn inspect(primary: bool, requested: bool) -> Result<String> {
     ensure!(
-        gate::may_inspect(primary, requested),
+        gate::may_dispatch(primary, requested, true, false),
         "Only the primary bot can inspect a computer on request."
     );
     let host =

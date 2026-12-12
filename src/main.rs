@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod computer;
+mod display;
 mod engine;
 mod mcp;
 mod panels;
@@ -113,6 +114,7 @@ impl Mode {
 }
 struct Oncilla {
     tools: computer::Tools,
+    screen: Option<display::Screen>,
     db: Store,
     suggestions: Vec<plugins::Suggestion>,
     loading: bool,
@@ -176,6 +178,7 @@ impl Oncilla {
             scroll: ScrollHandle::new(),
             db,
             tools: Default::default(),
+            screen: None,
             suggestions: vec![],
             loading: false,
             menu: false,
@@ -656,6 +659,13 @@ impl Oncilla {
 }
 impl Render for Oncilla {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.panel != Some(Panel::Computer) || self.bot().id != 1 {
+            if let Some(screen) = self.screen.take() {
+                screen.close(window);
+            }
+        } else if let Some(screen) = self.screen.as_ref().filter(|s| s.expanded) {
+            return screen.desktop(window, cx);
+        }
         row()
             .size_full()
             .bg(rgb(BG))

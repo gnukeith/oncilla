@@ -1,4 +1,4 @@
-/// Only the primary bot may access the remote computer, on an explicit user request.
-pub fn may_inspect(primary: bool, requested: bool) -> bool {
-    primary & requested
+/// Dispatch only an approved request by the local primary bot outside manual control.
+pub fn may_dispatch(primary: bool, approved: bool, local: bool, manual: bool) -> bool {
+    primary & approved & local & !manual
 }

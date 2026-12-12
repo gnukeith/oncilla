@@ -5,18 +5,18 @@ public import Trusted.MirSemantics
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
 
-def call (primary requested : Bool) : Query :=
-  { args := [.bool primary, .bool requested] }
+def call (primary approved isLocal manual : Bool) : Query :=
+  { args := [.bool primary, .bool approved, .bool isLocal, .bool manual] }
 
-def expected (primary requested : Bool) : TerminalOut :=
-  .returned ⟨.bool (if primary then requested else false), ⟨[]⟩⟩
+def expected (primary approved isLocal manual : Bool) : TerminalOut :=
+  .returned ⟨.bool (if manual then false else if primary then if isLocal then approved else false else false), ⟨[]⟩⟩
 
 noncomputable def gate (p : Program) : Prop :=
-  ∀ primary requested : Bool,
+  ∀ primary approved isLocal manual : Bool,
     let entry := entryProgForBody p 0
-    let q := call primary requested
-    SatisfiesPost entry q (fun out => out = expected primary requested) ∧
-      (¬ Diverges entry q) ∧ Behavior entry q (expected primary requested)
+    let q := call primary approved isLocal manual
+    SatisfiesPost entry q (fun out => out = expected primary approved isLocal manual) ∧
+      (¬ Diverges entry q) ∧ Behavior entry q (expected primary approved isLocal manual)
 
 noncomputable def specs : Specs := ⟨fun _ _ => True, gate⟩
 end Spec
