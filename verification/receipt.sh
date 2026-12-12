@@ -7,7 +7,8 @@ jq -e --arg digest "$digest" '
   .configuration.crate_name == "oncilla_gate" and
   .sources == [{"relative_path":"gate.rs","sha256":$digest}] and
   .taint_reasons == [] and .spec_warnings == [] and
-  .elaboration_sandbox == "linux_bwrap" and
+  (.elaboration_sandbox == "linux_bwrap" or
+    error("Expected Anneal sandbox linux_bwrap, got \(.elaboration_sandbox). Check Bubblewrap and user namespace permissions.")) and
   .audit.canonicalRoot == "Trusted.MirSemantics.CrateTheorem" and
   .audit.exactType == true and .audit.replay == true and
   .audit.sorryDeclarations == [] and (.audit.axioms - ["propext"] == []) and
