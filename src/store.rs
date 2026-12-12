@@ -14,6 +14,7 @@ pub struct Bot {
     pub avatar: u32,
     pub rules: String,
     pub hosted: bool,
+    pub search: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -48,7 +49,7 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_millis(100))?;
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
  BEGIN IMMEDIATE;
- CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'qwen3:8b', avatar INTEGER NOT NULL, rules TEXT NOT NULL DEFAULT '', hosted INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'qwen3:8b', avatar INTEGER NOT NULL, rules TEXT NOT NULL DEFAULT '', hosted INTEGER NOT NULL DEFAULT 0, search INTEGER NOT NULL DEFAULT 0);
  INSERT OR IGNORE INTO bots(id,name,avatar,rules) VALUES(1,'Oncilla',0,''),(2,'Researcher',1,'Distinguish evidence from inference. Cite only sources you have seen.'),(3,'Writer',2,'Write clear prose in the user’s voice.');
  CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL REFERENCES bots(id), chat INTEGER, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER);
  CREATE INDEX IF NOT EXISTS timeline ON entries(bot,chat,id);
@@ -74,7 +75,7 @@ impl Store {
     pub fn bots(&self) -> Result<Vec<Bot>> {
         Ok(self
             .0
-            .prepare("SELECT id,name,model,avatar,rules,hosted FROM bots ORDER BY id")?
+            .prepare("SELECT id,name,model,avatar,rules,hosted,search FROM bots ORDER BY id")?
             .query_map([], |r| {
                 Ok(Bot {
                     id: r.get(0)?,
@@ -83,6 +84,7 @@ impl Store {
                     avatar: r.get(3)?,
                     rules: r.get(4)?,
                     hosted: r.get(5)?,
+                    search: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -101,8 +103,8 @@ impl Store {
             "Enter a valid model ID."
         );
         ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
-        Ok(self.0.query_row("INSERT OR REPLACE INTO bots(id,name,model,avatar,rules,hosted) VALUES(NULLIF(?,0),?,?,?,?,?) RETURNING id",
- params![bot.id,bot.name,bot.model,bot.avatar,bot.rules,bot.hosted],|r|r.get(0))?)
+        Ok(self.0.query_row("INSERT OR REPLACE INTO bots(id,name,model,avatar,rules,hosted,search) VALUES(NULLIF(?,0),?,?,?,?,?,?) RETURNING id",
+ params![bot.id,bot.name,bot.model,bot.avatar,bot.rules,bot.hosted,bot.search],|r|r.get(0))?)
     }
     pub fn append(&self, bot: i64, chat: Option<i64>, kind: &str, text: &str) -> Result<i64> {
         self.0.execute(
