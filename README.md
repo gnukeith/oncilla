@@ -4,7 +4,7 @@ Oncilla is a native Linux chat and research workspace built with Rust and [GPUI 
 
 ## Run locally
 
-Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, the Linux X11 and Wayland development libraries including xkbcommon and xkbcommon-x11, and a Vulkan-capable graphics driver. Picture selection uses the desktop file picker. Extensions require Bubblewrap at `/usr/bin/bwrap` and working unprivileged user namespaces.
+Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, development headers for Cairo, Pango and PangoCairo, the Linux X11 and Wayland development libraries including xkbcommon and xkbcommon-x11, and a Vulkan-capable graphics driver. Picture selection uses the desktop file picker. Extensions require Bubblewrap at `/usr/bin/bwrap` and working unprivileged user namespaces.
 
 1. Start an OpenAI-compatible local model server. Oncilla defaults to `http://127.0.0.1:11434/v1/chat/completions` and model ID `qwen3:8b`. With Ollama installed, run `ollama pull qwen3:8b` and make sure its service is running. Model weights are separate from the app.
 2. Run `cargo run --locked` from the repository root.
@@ -19,6 +19,16 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, the Lin
 - **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens.
 - **Settings → Appearance → Dev mode** is off by default. It shows time to first visible text and tokens per second when the streaming server provides timing or token counts.
 
+## Rich replies and images
+
+Replies render in native GPUI. Use **Copy code** on a highlighted code block, copy a table as tab-separated cells, or select text and right-click to draft an explanation. Click an equation to enlarge it, copy its LaTeX or ask for an explanation. **Settings → Appearance → Animate replies** controls the fade during streaming.
+
+Right-click a reply to view its source or save Markdown, LaTeX or PDF to a new file. Markdown preserves the reply text. LaTeX export supports a restricted set of math commands and escapes other content. The PDF layout simplifies formatting and renders supported display equations. Oncilla does not run a TeX engine or check whether the model's equations are true.
+
+Paste an image with **Ctrl+V** in the composer or use the image button. Use a vision-capable model that accepts OpenAI-style `image_url` content. Oncilla accepts one PNG, JPEG or WebP up to 8 MiB and 24 megapixels, limits the long edge to 1600 pixels and sends a re-encoded PNG to the selected model for that turn. Hosted models receive the image when enabled. The text prompt can go to Brave and a selected peer bot. The image stays out of those requests and subsequent turns. A small preview remains in local history.
+
+When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
+
 ## Optional configuration
 
 Set these environment variables before launching. Keep API keys outside the repository.
@@ -29,10 +39,74 @@ Set these environment variables before launching. Keep API keys outside the repo
 | `ONCILLA_HOSTED_URL`, `ONCILLA_API_KEY` | Trusted HTTPS chat completions URL and bearer token. Enable hosted inference per bot. The provider receives the prompt and applicable conversation, memory, skill and research context. |
 | `BRAVE_SEARCH_API_KEY` | Enable Brave Search per bot. Search sends up to 32 words and 300 characters of the current question to Brave, including for local models. |
 | `ONCILLA_PROFILE_DIR` | Absolute path to an existing trusted folder synced by a service you control. Saving a profile exports its name and avatar. Startup imports these files. Chats, model preferences, rules and prompts stay out of the folder. Anyone who can write to it can change bot identities. |
-| `ONCILLA_VM_HOST`, `ONCILLA_VM_NAME` | SSH host alias and remote libvirt domain for **Check remote VM** on the primary bot. Configure a trusted host key and noninteractive SSH access first. This only reads VM status. Desktop control and email actions are unavailable. |
+| `ONCILLA_VM_HOST`, `ONCILLA_VM_NAME` | Optional SSH alias for the hypervisor and libvirt domain for **Check VM status**. |
+| `ONCILLA_VM_GUEST`, `ONCILLA_GUEST_SSH_CONFIG` | SSH alias for the guest and optional absolute path to a trusted SSH config. |
+| `ONCILLA_VM_DISPLAY` | Absolute path to a private Unix socket for the live QEMU display. |
+| `ONCILLA_MCP_CONFIG` | Absolute path to a trusted JSON file for local stdio MCP servers. |
 | `ONCILLA_PLUGIN` | Path to a compiled JavaScript suggestion expression. Use **Extensions** to reload it after editing. |
 
-Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. The directory is private to the user and the database uses mode 0600. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
+Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews, search cards and approved tool inputs. The directory is private to the user and the database uses mode 0600. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
+
+## Computer
+
+Use **Activity → Computer** on the primary bot with a local model. Oncilla connects to an existing VM. The display, guest shell and optional hypervisor status are independent. Verify that the socket and guest alias refer to the same VM. Oncilla cannot verify this mapping.
+
+- **Live display** uses raw RFB 3.8 at up to 4096 × 2160. Start QEMU with a private VNC Unix socket such as `-vnc unix:/private/path/screen.sock` under a restrictive umask. The local socket must belong to your account with no group or other access. No VNC password negotiation is supported. Treat socket access as full console access.
+- To view a remote display, leave an SSH tunnel running and set `ONCILLA_VM_DISPLAY` to the local socket path in the application's environment. Use a private directory on both machines. For example, in a separate terminal with a trusted SSH alias and pinned host key, run the following.
+
+```sh
+umask 077
+mkdir -p "$XDG_RUNTIME_DIR/oncilla"
+ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+  -L "$XDG_RUNTIME_DIR/oncilla/screen.sock:/private/path/screen.sock" vm-host
+```
+
+- **Guest terminal** requires a separate trusted SSH alias, pinned host key, noninteractive login, PTY support and an unprivileged Linux guest account with a POSIX shell. Use a disposable VM without sensitive host mounts. The client needs Linux pidfds, OpenSSH and GNU timeout. Hypervisor status separately uses read-only `virsh domstate` over SSH.
+- Describe a task, click **Prepare request** and review the full shell command before choosing **Run once** or **Decline**. The guest shell can change or destroy anything the account can access. The command runs over SSH with a 30-second timeout. The local model summarizes bounded text output. It does not see the framebuffer or operate the mouse.
+- Click the preview, then **Take control** to send keyboard and pointer input. This discards pending proposals and interrupts the active guest SSH connection. A terminal hangup normally stops the foreground job. Detached jobs or processes ignoring hangup can continue. Takeover cannot undo earlier changes or stop a separate MCP service. **Release control** returns to viewing and never replays an approval.
+
+## Connected apps
+
+Use **Activity → Connected apps** on the local primary bot. Choosing a server starts its executable to discover tools. Choose a tool, describe a task and review the exact JSON arguments before approving a single call. Each call starts a fresh stdio session. Tool output goes to the local model for a summary.
+
+**Only configure trusted servers.** They run as your OS account outside the plugin sandbox, even during discovery. They receive HOME, a limited PATH and their configured environment. Protect the config with mode 0600 and keep it outside the repository. Prefer a test vault or board and narrowly scoped credentials.
+
+One example using Bun in a separate directory you control follows. Review third-party packages before installation.
+
+```sh
+bun add --ignore-scripts obsidian-mcp@2.0.1 mcp-excalidraw-server@2.2.0 excalidash-mcp@1.1.1
+# For ExcaliDash features requiring Chromium
+bun node_modules/playwright/cli.js install chromium
+```
+
+Adapt these absolute paths and service addresses in your private configuration. Remove unused entries. The Obsidian server reads the vault directly. Excalidraw needs a running canvas with auto-start disabled here. ExcaliDash needs its own running instance and credentials.
+
+```json
+{
+  "mcpServers": {
+    "Obsidian": {
+      "command": "/absolute/path/to/bun",
+      "args": ["/apps/node_modules/obsidian-mcp/dist/main.js", "serve", "--vault", "notes=/private/vault"]
+    },
+    "Excalidraw": {
+      "command": "/absolute/path/to/bun",
+      "args": ["/apps/node_modules/mcp-excalidraw-server/dist/index.js"],
+      "env": { "EXCALIDRAW_NO_AUTOSTART": "1" }
+    },
+    "ExcaliDash": {
+      "command": "/absolute/path/to/bun",
+      "args": ["/apps/node_modules/excalidash-mcp/src/cli.js"],
+      "env": {
+        "EXCALIDASH_URL": "http://127.0.0.1:6767",
+        "EXCALIDASH_BACKEND_URL": "http://127.0.0.1:6767/api",
+        "EXCALIDASH_API_KEY": "replace-in-private-config"
+      }
+    }
+  }
+}
+```
+
+To test discovery, set `ONCILLA_MCP_CONFIG` and run `cargo test --locked discover_configured -- --ignored --nocapture`. This starts every configured server.
 
 ## Extensions and checks
 
@@ -53,4 +127,6 @@ cargo run --locked -- --check-plugin
 
 On x86-64 Linux with Rustup, Elan, Git and Bubblewrap, run `bash verification/check.sh` from the repository root. It downloads pinned toolchains and Google Anneal, checks the captured Rust permission predicate against its Lean specification and writes `target/receipt.json`.
 
-The proof covers exactly one property. For the two Boolean inputs of `may_inspect`, permission is granted if and only if both `primary` and `requested` are true. The proof assumes faithful compiler capture and Anneal's experimental semantics. It does not establish the origin of those inputs, correct SSH behavior, plugin isolation or security of the entire application.
+The proof covers the Rust function `may_dispatch` in `verification/gate.rs`. Across all 16 Boolean combinations it terminates and grants permission exactly when the bot is primary, the action is approved, the model is local and manual control is inactive.
+
+The proof assumes faithful compiler capture and Anneal's experimental MIR semantics. It does not prove the origin of the inputs, the behavior of callers, SSH cancellation, third-party tools, model output, plugin isolation or whole-application security. The application crate forbids unsafe Rust. Dependencies and operating system services have their own trust boundaries.
