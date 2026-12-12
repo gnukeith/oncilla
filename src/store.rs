@@ -361,14 +361,20 @@ impl Store {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
             }
             "activity" => {
-                "SELECT id,kind,substr(body,1,2000),at FROM entries WHERE (bot=?1 OR peer=?1) AND kind IN ('assistant','error','event','dm') ORDER BY id DESC LIMIT 50"
+                "SELECT id,kind,CASE WHEN kind='event' THEN body ELSE substr(body,1,2000) END,at FROM entries WHERE (bot=?1 OR peer=?1) AND kind IN ('assistant','error','event','dm') ORDER BY id DESC LIMIT 50"
             }
             "tasks" => {
                 "SELECT id,kind,body,due FROM entries WHERE bot=?1 AND due IS NOT NULL ORDER BY due LIMIT 50"
             }
             "memory" => {
-                "SELECT id,kind,CASE was_hosted WHEN 0 THEN 'Local · ' WHEN 1 THEN 'Hosted · '
-                 ELSE 'Archived · ' END || body,at FROM entries WHERE bot=?1 AND kind='memory' ORDER BY id DESC LIMIT 30"
+                "WITH active AS (
+                  SELECT id FROM entries WHERE bot=?1 AND kind='memory'
+                  AND was_hosted=(SELECT hosted FROM bots WHERE id=?1) ORDER BY id DESC LIMIT 12
+                )
+                SELECT id,kind,CASE WHEN id IN active THEN 'Active · ' ELSE '' END ||
+                 CASE was_hosted WHEN 0 THEN 'Local · ' WHEN 1 THEN 'Hosted · ' ELSE 'Archived · ' END || body,at
+                 FROM entries WHERE bot=?1 AND kind='memory' ORDER BY id IN active DESC,id DESC
+                 LIMIT 31 OFFSET COALESCE(?2,0)"
             }
             "notes" => {
                 "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' AND was_hosted=?3 ORDER BY id DESC LIMIT 12"
@@ -576,6 +582,29 @@ mod tests {
                 .unwrap()
                 .system()
                 .starts_with("Work independently")
+        );
+        Ok(())
+    }
+    #[test]
+    fn active_memories_are_visible_before_archived_notes() -> Result<()> {
+        let db = Store::init(Connection::open_in_memory()?)?;
+        let mut bot = db.bots()?.remove(0);
+        db.remember(&bot, "current")?;
+        bot.hosted = true;
+        for i in 0..32 {
+            db.remember(&bot, &i.to_string())?;
+        }
+        let notes = db.recent(1, None, "memory")?;
+        assert_eq!(notes[0].body.as_ref(), "Active · Local · current");
+        assert_eq!(db.recent(1, Some(30), "memory")?.len(), 3);
+        db.save(&bot)?;
+        let notes = db.recent(1, None, "memory")?;
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|e| e.body.starts_with("Active · Hosted"))
+                .count(),
+            12
         );
         Ok(())
     }

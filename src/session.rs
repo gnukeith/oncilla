@@ -171,6 +171,7 @@ impl Oncilla {
                     .page(bot, self.chat_id, self.pages.last().copied())?;
             if let Some(p) = self.panel {
                 self.items = match p.list() {
+                    Some("memory") => self.db.recent(bot, Some(self.note_offset), "memory")?,
                     Some(kind) => self.db.recent(bot, None, kind)?,
                     None => vec![],
                 };

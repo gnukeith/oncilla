@@ -75,6 +75,7 @@ impl Oncilla {
             return;
         }
         self.form_error = None;
+        self.note_offset = 0;
         if self.panel != Some(p) {
             self.tools.discard_review();
         }
@@ -446,7 +447,19 @@ impl Oncilla {
             ))
             .child(Input::new(&self.fields[0]))
             .child(Self::save_button(Panel::Memory, "Remember", cx))
-            .children(self.items.iter().map(|e| self.removable(e, cx)))
+            .when(self.note_offset > 0, |d| d.child(
+                button("previous-notes").child("Previous notes").on_click(cx.listener(|s,_,_,cx| {
+                    s.note_offset -= 30;
+                    s.refresh(cx)
+                }))
+            ))
+            .children(self.items.iter().take(30).map(|e| self.removable(e, cx)))
+            .when(self.items.len() > 30, |d| d.child(
+                button("more-notes").child("More notes").on_click(cx.listener(|s,_,_,cx| {
+                    s.note_offset += 30;
+                    s.refresh(cx)
+                }))
+            ))
     }
     fn privacy_panel(&self, cx: &mut Context<Self>) -> Div {
         let id = self.bot().id;
@@ -600,7 +613,7 @@ impl Oncilla {
             )
             .child(
                 col()
-                    .id(p.title())
+                    .id((p.title(), self.note_offset as usize))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
