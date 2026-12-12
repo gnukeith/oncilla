@@ -71,6 +71,9 @@ fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
 }
 impl Oncilla {
     pub(super) fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel != Some(p) {
+            self.tools.discard_review();
+        }
         self.panel = Some(p);
         if p == Panel::Computer && self.inspection().is_some() && self.screen.is_none() {
             self.screen = display::Screen::start(cx)
@@ -548,6 +551,7 @@ impl Oncilla {
                             .px_1()
                             .child(icon(I::X, 18.))
                             .on_click(cx.listener(|s, _, _, cx| {
+                                s.tools.discard_review();
                                 s.panel = None;
                                 s.alert = None;
                                 cx.notify()

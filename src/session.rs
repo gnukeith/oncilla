@@ -88,6 +88,7 @@ impl Oncilla {
         }
     }
     pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+        self.tools.discard_review();
         self.remove_attachment();
         self.reset_position();
         self.chat_id = id;

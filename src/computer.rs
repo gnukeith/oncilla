@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
+use authority::{Permit, Review};
 use serde_json::Value;
 use std::{
     env,
@@ -69,7 +70,9 @@ impl Target {
     fn execute(&self, input: &str, lease: &Lease) -> Result<String> {
         match self {
             Self::Guest(alias) => guest(alias, input, lease),
-            Self::App(_, server, tool) => server.call(&tool.name, &serde_json::from_str(input)?),
+            Self::App(_, server, tool) => {
+                server.call(&tool.name, &serde_json::from_str(input)?, lease)
+            }
         }
     }
 }
@@ -95,10 +98,21 @@ fn validate_command(input: &str) -> Result<()> {
 }
 #[derive(Default)]
 struct Dispatch {
-    cancelled: bool,
+    permit: Permit,
     process: Option<std::os::fd::OwnedFd>,
 }
-type Lease = Arc<std::sync::Mutex<Dispatch>>;
+#[derive(Default, Clone)]
+pub(super) struct Lease(Arc<std::sync::Mutex<Dispatch>>);
+
+impl Lease {
+    pub fn claim_mcp(&self) -> Result<()> {
+        ensure!(
+            self.0.lock().unwrap().permit.claim(),
+            "Tool approval expired."
+        );
+        Ok(())
+    }
+}
 fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
     validate_command(input)?;
     ensure!(
@@ -131,8 +145,8 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
         cmd.arg("-F").arg(path);
     }
     // The guest's shell receives the reviewed bytes over stdin. Never use a local shell.
-    let mut lock = lease.lock().unwrap();
-    ensure!(!lock.cancelled, "Control transferred.");
+    let mut lock = lease.0.lock().unwrap();
+    ensure!(lock.permit.claim(), "Guest approval expired.");
     let mut child = cmd
         // A PTY hangup signals the foreground job on disconnect. Refuse a
         // server that silently falls back to a pipe. Keep SSH escapes off.
@@ -172,10 +186,10 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
         Ok(buf)
     })();
     let status = child.wait();
-    let mut lock = lease.lock().unwrap();
+    let mut lock = lease.0.lock().unwrap();
     lock.process = None;
     ensure!(
-        !lock.cancelled,
+        lock.permit != Permit::Revoked,
         "Guest connection interrupted by manual takeover."
     );
     drop(lock);
@@ -206,14 +220,21 @@ pub(super) struct Tools {
 }
 impl Tools {
     fn offer(&mut self, proposal: Proposal) {
-        if !self.lease.lock().unwrap().cancelled {
+        if self.lease.0.lock().unwrap().permit == Permit::Pending {
             self.review = Some(Arc::new(proposal));
+        }
+    }
+    pub fn discard_review(&mut self) {
+        self.review = None;
+        let mut lock = self.lease.0.lock().unwrap();
+        if lock.permit == Permit::Pending {
+            lock.permit.revoke();
         }
     }
     pub fn take_control(&mut self) {
         self.review = None;
-        let mut lock = self.lease.lock().unwrap();
-        lock.cancelled = true;
+        let mut lock = self.lease.0.lock().unwrap();
+        lock.permit.revoke();
         if let Some(fd) = &lock.process {
             let _ = rustix::process::pidfd_send_signal(fd, rustix::process::Signal::TERM);
         }
@@ -419,7 +440,7 @@ impl Oncilla {
                         )
                         .child(button("decline").child("Decline").on_click(cx.listener(
                             |s, _, _, cx| {
-                                s.tools.review = None;
+                                s.tools.discard_review();
                                 cx.notify()
                             },
                         ))),
@@ -510,22 +531,28 @@ impl Oncilla {
         cx.notify()
     }
     fn approve(&mut self, displayed: &Arc<Proposal>, cx: &mut Context<Self>) {
-        let exact_request = self.tools.review.as_ref().is_some_and(|current| {
-            oncilla_gate::may_approve(
-                Arc::ptr_eq(current, displayed),
-                self.panel == Some(current.panel),
-                self.bot().model == current.bot.model,
-                self.pending.contains(&1) || self.tools.busy.is_some(),
-            )
-        });
-        if !self.authorized(exact_request) {
+        let Some(current) = &self.tools.review else {
+            return;
+        };
+        let review = Review {
+            primary: self.bot().id == 1 && current.bot.id == 1,
+            local: !self.bot().hosted && !current.bot.hosted,
+            manual: self.screen.as_ref().is_some_and(|v| v.manual),
+            same_request: Arc::ptr_eq(current, displayed),
+            same_panel: self.panel == Some(current.panel),
+            same_model: self.bot().model == current.bot.model,
+            busy: self.pending.contains(&1) || self.tools.busy.is_some(),
+        };
+        if !self.tools.lease.0.lock().unwrap().permit.approve(review) {
             return;
         }
         let Some(r) = self.tools.review.take() else {
             return;
         };
-        let audit = format!("Approved · {}\n{}", r.target.label(), r.input);
+        // Arguments may contain passwords, paths or private document content.
+        let audit = format!("Approved once · {}", r.target.label());
         if let Err(e) = self.db.append(1, None, "event", &audit) {
+            self.tools.lease.0.lock().unwrap().permit.revoke();
             self.alert = Some(e.to_string());
             cx.notify();
             return;
@@ -583,17 +610,25 @@ mod tests {
                     input: "hostname".into(),
                     task: "Identify the guest".into(),
                 };
+                s.tools.lease = Default::default();
                 s.tools.offer(proposal());
                 let stale = s.tools.review.clone().unwrap();
                 s.tools.offer(proposal());
                 s.approve(&stale, cx);
                 assert!(s.tools.review.is_some() && s.pending.is_empty());
+                assert!(s.tools.lease.claim_mcp().is_err());
                 s.tools.take_control();
+                assert!(s.tools.lease.claim_mcp().is_err());
                 assert!(s.tools.review.is_none());
                 s.tools.offer(proposal());
                 assert!(s.tools.review.is_none());
                 assert!(guest("test-guest", "hostname", &s.tools.lease).is_err());
                 assert!(s.db.recent(1, None, "activity").unwrap().is_empty());
+                s.tools.lease = Default::default();
+                s.tools.offer(proposal());
+                s.tools.discard_review();
+                s.tools.offer(proposal());
+                assert!(s.tools.review.is_none());
             });
         })
         .unwrap();

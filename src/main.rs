@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod authority;
 mod computer;
 mod display;
 mod engine;

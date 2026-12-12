@@ -155,11 +155,12 @@ impl Server {
         ensure!(!tools.is_empty(), "This server offered no usable tools.");
         Ok(tools)
     }
-    pub fn call(&self, name: &str, args: &Value) -> Result<String> {
+    pub fn call(&self, name: &str, args: &Value, lease: &crate::computer::Lease) -> Result<String> {
         ensure!(valid_name(name) && args.is_object(), "Invalid MCP call");
-        let result =
-            self.connect()?
-                .request(2, "tools/call", json!({"name":name,"arguments":args}))?;
+        let mut client = self.connect()?;
+        // Takeover during initialization must prevent the tool invocation.
+        lease.claim_mcp()?;
+        let result = client.request(2, "tools/call", json!({"name":name,"arguments":args}))?;
         let text = result["content"]
             .as_array()
             .into_iter()
