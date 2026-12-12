@@ -175,7 +175,7 @@ impl Oncilla {
                     !text.is_empty() && text.len() <= 1024,
                     "Enter up to 1 KiB of text."
                 );
-                self.db.append(id, None, "memory", &text)?;
+                self.db.remember(self.bot(), &text)?;
             }
             Panel::Schedule => self.db.schedule(self.bot(), &value(0), value(1).parse()?)?,
             _ => {}
@@ -230,7 +230,9 @@ impl Oncilla {
             }))
     }
     fn profile_panel(&self, p: Panel, cx: &mut Context<Self>) -> Div {
-        let hosted_note = hint("Sends chats, tasks and memories to your remote provider.");
+        let hosted_note = hint(
+            "Sends new messages, hosted history and notes, system prompt and rules to the hosted provider.",
+        );
         let search_note =
             hint("Shares the first 32 words of each prompt with Brave, including tasks.");
         col()
@@ -403,7 +405,7 @@ impl Oncilla {
         col()
             .gap_2()
             .child(hint(
-                "The newest 12 notes are included in this bot’s conversations.",
+                "The bot uses the newest 12 notes for its current provider. Archived notes stay on this device.",
             ))
             .child(Input::new(&self.fields[0]))
             .child(Self::save_button(Panel::Memory, "Remember", cx))

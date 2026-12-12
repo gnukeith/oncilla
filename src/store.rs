@@ -210,19 +210,28 @@ impl Store {
         )?;
         Ok(self.0.last_insert_rowid())
     }
+    pub fn remember(&self, bot: &Bot, text: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO entries(bot,kind,body,was_hosted) VALUES(?,'memory',?,?)",
+            params![bot.id, text, bot.hosted],
+        )?;
+        Ok(())
+    }
     pub fn append_cards(
         &self,
         bot: i64,
+        hosted: bool,
         chat: i64,
         kind: &str,
         body: &str,
         cards: &[crate::widgets::Card],
     ) -> Result<i64> {
-        if cards.is_empty() {
-            return self.append(bot, Some(chat), kind, body);
-        }
         let tx = self.0.unchecked_transaction()?;
-        let id = self.append(bot, Some(chat), kind, body)?;
+        tx.execute(
+            "INSERT INTO entries(bot,chat,kind,body,was_hosted) VALUES(?,?,?,?,?)",
+            params![bot, chat, kind, body, hosted],
+        )?;
+        let id = tx.last_insert_rowid();
         for card in cards {
             tx.execute(
                 "INSERT INTO cards VALUES(?,?,?,?)",
@@ -254,11 +263,12 @@ impl Store {
     }
     #[cfg(test)]
     pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
-        self.send_image(bot, chat, text, None)
+        self.send_image(bot, false, chat, text, None)
     }
     pub fn send_image(
         &mut self,
         bot: i64,
+        hosted: bool,
         chat: Option<i64>,
         text: &str,
         preview: Option<&[u8]>,
@@ -268,9 +278,18 @@ impl Store {
             "Use a message between 1 byte and 16 KiB."
         );
         let tx = self.0.transaction()?;
+        if let Some(thread) = chat {
+            ensure!(
+                tx.prepare_cached(
+                    "SELECT 1 FROM entries WHERE id=? AND bot=? AND chat=id AND kind='user'"
+                )?
+                .exists([thread, bot])?,
+                "This chat no longer belongs to the active bot."
+            );
+        }
         tx.execute(
-            "INSERT INTO entries(bot,chat,kind,body) VALUES(?,?,'user',?)",
-            params![bot, chat, text],
+            "INSERT INTO entries(bot,chat,kind,body,was_hosted) VALUES(?,?,'user',?,?)",
+            params![bot, chat, text, hosted],
         )?;
         let id = tx.last_insert_rowid();
         if let Some(bytes) = preview {
@@ -287,13 +306,30 @@ impl Store {
         Ok(chat.unwrap_or(id))
     }
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
+        self.entries(bot, chat, kind, None)
+    }
+
+    // Bind both reads to the turn snapshot. Unknown legacy provenance cannot
+    // authorize transmission. These rows remain visible and erasable in the UI.
+    pub fn context(&self, bot: &Bot, chat: i64) -> Result<(Vec<Entry>, Vec<Entry>)> {
+        let history = self.entries(bot.id, Some(chat), "context", Some(bot.hosted))?;
+        let memory = self.entries(bot.id, None, "notes", Some(bot.hosted))?;
+        Ok((history, memory))
+    }
+    fn entries(
+        &self,
+        bot: i64,
+        chat: Option<i64>,
+        kind: &str,
+        hosted: Option<bool>,
+    ) -> Result<Vec<Entry>> {
         let sql = match kind {
             "chat" => {
                 "SELECT id,kind,body,at,(SELECT preview FROM attachments WHERE entry=id) FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
             }
             // A burst of receipts must neither enter nor evict the model's conversation.
             "context" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant') ORDER BY id DESC LIMIT 20"
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND was_hosted=?3 AND kind IN ('user','assistant') ORDER BY id DESC LIMIT 20"
             }
             "history" => {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
@@ -305,12 +341,16 @@ impl Store {
                 "SELECT id,kind,body,due FROM entries WHERE bot=?1 AND due IS NOT NULL ORDER BY due LIMIT 50"
             }
             "memory" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' ORDER BY id DESC LIMIT 30"
+                "SELECT id,kind,CASE was_hosted WHEN 0 THEN 'Local · ' WHEN 1 THEN 'Hosted · '
+                 ELSE 'Archived · ' END || body,at FROM entries WHERE bot=?1 AND kind='memory' ORDER BY id DESC LIMIT 30"
+            }
+            "notes" => {
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' AND was_hosted=?3 ORDER BY id DESC LIMIT 12"
             }
             _ => anyhow::bail!("Unknown view"),
         };
         let mut query = self.0.prepare_cached(sql)?;
-        let bindings = params![bot, chat];
+        let bindings = params![bot, chat, hosted];
         let args = &bindings[..query.parameter_count()];
         let mut entries: Vec<_> = query
             .query_map(args, |r| {
@@ -487,6 +527,35 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn changing_provider_never_replays_private_context() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let mut bot = db.bots()?.remove(0);
+        let chat = db.send(1, None, "local question")?;
+        db.remember(&bot, "local note")?;
+        db.append(1, Some(chat), "assistant", "unknown origin")?;
+        db.append(1, None, "memory", "legacy note")?;
+        assert!(db.send(2, Some(chat), "wrong bot").is_err());
+        bot.hosted = true;
+        db.save(&bot)?;
+        db.send_image(1, true, Some(chat), "hosted question", None)?;
+        db.remember(&bot, "hosted note")?;
+        // An old local completion can arrive after a settings change.
+        db.append_cards(1, false, chat, "assistant", "local answer", &[])?;
+        let (history, notes) = db.context(&bot, chat)?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].body.as_ref(), "hosted question");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body.as_ref(), "hosted note");
+        bot.hosted = false;
+        let (local, notes) = db.context(&bot, chat)?;
+        assert_eq!(local.len(), 2);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body.as_ref(), "local note");
+        assert_eq!(db.recent(1, Some(chat), "chat")?.len(), 4);
+        assert_eq!(db.recent(1, None, "memory")?.len(), 3);
+        Ok(())
+    }
+    #[test]
     fn shared_direct_messages_are_not_peer_chat_history() -> Result<()> {
         let mut db = Store::init(Connection::open_in_memory()?)?;
         let thread = db.send(1, None, "hello")?;
@@ -507,7 +576,7 @@ mod tests {
         let mut db = Store::init(Connection::open_in_memory()?)?;
         let sender = db.send(1, None, "private question")?;
         let recipient = db.send(2, None, "our topic")?;
-        db.append(2, Some(recipient), "assistant", "our answer")?;
+        db.append_cards(2, false, recipient, "assistant", "our answer", &[])?;
         for _ in 0..60 {
             db.dm(1, sender, 2, "handoff", "2")?;
             db.dm(1, sender, 2, "dm", "private reply")?;
@@ -520,7 +589,7 @@ mod tests {
                 .all(|e| e.kind == "received" && e.body.as_ref() == "1")
         );
         db.send(2, Some(recipient), "continue")?;
-        let context = db.recent(2, Some(recipient), "context")?;
+        let context = db.context(&db.bots()?[1], recipient)?.0;
         assert_eq!(
             context.iter().map(|e| e.body.as_ref()).collect::<Vec<_>>(),
             ["our topic", "our answer", "continue"]
@@ -546,7 +615,7 @@ mod tests {
     fn media_is_chat_only_and_cleared_with_history() -> Result<()> {
         use crate::widgets::Card;
         let mut db = Store::init(Connection::open_in_memory()?)?;
-        let chat = db.send_image(1, None, "look", Some(b"preview"))?;
+        let chat = db.send_image(1, false, None, "look", Some(b"preview"))?;
         let card = Card {
             title: "Waffles".into(),
             url: "https://example.org/".into(),
@@ -555,12 +624,13 @@ mod tests {
                 b"waffle".to_vec(),
             ))),
         };
-        db.append_cards(1, chat, "assistant", "response", &[card])?;
+        db.append_cards(1, false, chat, "assistant", "response", &[card])?;
         let history = db.recent(1, Some(chat), "chat")?;
         assert_eq!(history[0].preview.as_ref().unwrap().bytes, b"preview");
         assert_eq!(history[1].cards[0].image.as_ref().unwrap().bytes, b"waffle");
         assert!(
-            db.recent(1, Some(chat), "context")?
+            db.context(&db.bots()?[0], chat)?
+                .0
                 .iter()
                 .all(|e| e.preview.is_none() && e.cards.is_empty())
         );

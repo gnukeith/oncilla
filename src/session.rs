@@ -185,13 +185,14 @@ impl Oncilla {
         } else {
             self.db.send_image(
                 id,
+                bot.hosted,
                 chat,
                 text,
                 image.as_ref().map(|a| a.preview.bytes.as_slice()),
             )?
         };
-        let history = self.db.recent(id, Some(thread), "context")?;
-        let memory = self.db.recent(id, None, "memory")?;
+        let hosted = bot.hosted;
+        let (history, memory) = self.db.context(&bot, thread)?;
         let position = if scheduled {
             None
         } else {
@@ -252,7 +253,7 @@ impl Oncilla {
                                 s.db.dm(id, thread, target, kind, &text)
                             }
                             _ => {
-                                s.db.append_cards(id, thread, kind, &text, &cards)
+                                s.db.append_cards(id, hosted, thread, kind, &text, &cards)
                                     .map(|key| {
                                         if let Some(label) = metrics.filter(|_| s.dev) {
                                             s.metrics.insert(key, label);
