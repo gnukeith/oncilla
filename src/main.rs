@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
+mod computer;
 mod engine;
+mod mcp;
 mod panels;
 mod photo;
 mod plugins;
@@ -110,6 +112,7 @@ impl Mode {
     }
 }
 struct Oncilla {
+    tools: computer::Tools,
     db: Store,
     suggestions: Vec<plugins::Suggestion>,
     loading: bool,
@@ -172,6 +175,7 @@ impl Oncilla {
             pending: Default::default(),
             scroll: ScrollHandle::new(),
             db,
+            tools: Default::default(),
             suggestions: vec![],
             loading: false,
             menu: false,

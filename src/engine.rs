@@ -55,6 +55,7 @@ fn complete(
     bot: &Bot,
     messages: Vec<Value>,
     dev: bool,
+    json_mode: bool,
     show: impl FnMut(&str),
 ) -> Result<Reply> {
     let request = if bot.hosted {
@@ -84,6 +85,9 @@ fn complete(
         agent.post(endpoint.as_str())
     };
     let mut body = json!({"model":bot.model,"messages":messages,"stream":true});
+    if json_mode {
+        body["response_format"] = json!({"type":"json_object"});
+    }
     if dev {
         body["stream_options"] = json!({"include_usage":true});
     }
@@ -275,6 +279,7 @@ impl Turn {
                     message("user", text),
                 ],
                 false,
+                false,
                 |_| {},
             )?
             .text;
@@ -305,7 +310,7 @@ impl Turn {
         );
         messages.push(message("user", &format!("{text}{context}")));
         log("event", &format!("Generating · {}", self.bot.model));
-        let mut reply = complete(&agent, &self.bot, messages, self.dev, |part| {
+        let mut reply = complete(&agent, &self.bot, messages, self.dev, false, |part| {
             log("stream", part)
         })?;
         reply.text.push_str(&sources);
@@ -386,13 +391,30 @@ pub fn inspect(primary: bool, requested: bool) -> Result<String> {
     );
     Ok(format!("{domain} · {}", state.trim()))
 }
-fn safe_name(s: &str) -> bool {
+pub(super) fn safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 100
         && !s.starts_with('-')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
+pub fn tool_model(bot: &Bot, instruction: &str, question: &str, json_mode: bool) -> Result<String> {
+    ensure!(
+        bot.id == 1 && !bot.hosted,
+        "Tools require the primary bot with a local model."
+    );
+    let system = format!("{}\n{instruction}", bot.system());
+    Ok(complete(
+        &client(),
+        bot,
+        vec![message("system", &system), message("user", question)],
+        false,
+        json_mode,
+        |_| {},
+    )?
+    .text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

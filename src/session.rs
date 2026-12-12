@@ -257,6 +257,7 @@ impl Oncilla {
             let status = task.await.unwrap_or_else(|e| e.to_string());
             let _ = view.update(cx, |s, cx| {
                 s.pending.remove(&id);
+                s.tools.status = Some(status.clone());
                 if let Err(e) = s.db.append(id, None, "event", &status) {
                     s.alert = Some(e.to_string());
                 }

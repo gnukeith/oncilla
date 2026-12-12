@@ -3,6 +3,8 @@ use anyhow::{Result, ensure};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Panel {
     Activity,
+    Computer,
+    Apps,
     Profile,
     Create,
     Appearance,
@@ -17,6 +19,8 @@ impl Panel {
     fn title(self) -> &'static str {
         match self {
             Self::Activity => "Activity",
+            Self::Computer => "Computer",
+            Self::Apps => "Connected apps",
             Self::Profile => "Bot settings",
             Self::Create => "New bot",
             Self::Appearance => "Appearance",
@@ -68,6 +72,9 @@ fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
 impl Oncilla {
     pub(super) fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = Some(p);
+        if p == Panel::Apps {
+            self.configure_apps();
+        }
         self.confirm = None;
         self.menu = false;
         self.alert = None;
@@ -101,6 +108,7 @@ impl Oncilla {
                 ("Model ID", self.edit.model.as_str()),
                 ("How should this bot respond?", self.edit.rules.as_str()),
             ],
+            Panel::Computer | Panel::Apps => vec![("What should I do?", "")],
             Panel::Memory => vec![("Remember this…", "")],
             Panel::Schedule => vec![("What should I do?", ""), ("Delay in minutes", "60")],
             _ => vec![],
@@ -178,6 +186,7 @@ impl Oncilla {
             Panel::Profile | Panel::Create => self.profile_panel(p, cx),
             Panel::Appearance => self.appearance_panel(cx),
             Panel::Activity => self.activity_panel(cx),
+            Panel::Computer | Panel::Apps => self.tool_panel(p, cx),
             Panel::Schedule => self.schedule_panel(cx),
             Panel::Delegate => self.delegate_panel(cx),
             Panel::Memory => self.memory_panel(cx),
@@ -296,15 +305,8 @@ impl Oncilla {
             .child(Self::link(Panel::Profile, I::Settings2, cx))
             .child(Self::link(Panel::Delegate, I::MessagesSquare, cx))
             .when(id == 1, |d| {
-                d.child(
-                    button("vm")
-                        .justify_start()
-                        .px_1()
-                        .gap_3()
-                        .child(icon(I::Monitor, 16.).text_color(rgb(SOFT)))
-                        .child("Check remote VM")
-                        .on_click(cx.listener(|s, _, _, cx| s.inspect(cx))),
-                )
+                d.child(Self::link(Panel::Computer, I::Monitor, cx))
+                    .child(Self::link(Panel::Apps, I::Blocks, cx))
             })
             .child(
                 row()
@@ -436,7 +438,10 @@ impl Oncilla {
                                 return;
                             }
                             match s.db.clear(id, days) {
-                                Ok(()) => s.home(s.active, w, cx),
+                                Ok(()) => {
+                                    s.tools = Default::default();
+                                    s.home(s.active, w, cx)
+                                }
                                 Err(e) => {
                                     s.alert = Some(e.to_string());
                                     cx.notify()
