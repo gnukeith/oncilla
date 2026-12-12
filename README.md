@@ -8,38 +8,43 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, develop
 
 1. Start an OpenAI-compatible local model server. Oncilla defaults to `http://127.0.0.1:11434/v1/chat/completions` and model ID `qwen3:8b`. With Ollama installed, run `ollama pull qwen3:8b` and make sure its service is running. Model weights are separate from the app.
 2. Run `cargo run --locked` from the repository root.
-3. Choose a bot and open **Settings → Bot settings** to match the model ID to your server. Use **+** beside Bots to create another profile. Pictures can be JPEG, PNG or WebP up to 8 MiB and 24 megapixels. Oncilla saves a square 160 px thumbnail.
+3. Choose a bot and open **Settings → Model** at the bottom left. Set the local or hosted endpoint and model ID. Paste a base URL such as `http://127.0.0.1:8080/v1` or the full chat completions URL. Enter a bearer token only if the server requires one. Use **+** beside Bots to create another profile. Pictures can be JPEG, PNG or WebP up to 8 MiB and 24 megapixels. Oncilla saves a square 160 px thumbnail.
+
+**Settings → General** previews and remembers Onyx, Tokyo Night, Mocha and Nord. **Bot profile**, **Model** and **Web search** share one Save changes action. General preferences apply immediately. Use **Esc** or the close button to dismiss Settings.
 
 ## Chat and research
 
 - Click the bot at the top of the chat to open **Activity**. Choose **Ask another bot** to share the next question with one other local bot or, for hosted inference, another hosted bot. The recipient uses its system prompt and rules to advise the sender.
 - The recipient's chat shows only the sender's avatar and a receipt. The instruction and reply are visible in both bots' Activity panels. Neither the receipt nor the exchange enters the recipient's normal model context. The sender uses the advice to answer your question.
-- **Modes** offers Study for guided practice and Deep research for three Brave searches with a synthesis of the returned snippets and source links. Oncilla does not fetch the full articles. When search is enabled, ordinary questions also trigger a search.
+- **Modes** offers Study for guided practice and Deep research for three web searches with a synthesis of the returned snippets and source links. Oncilla does not fetch the full articles. When search is enabled, ordinary questions also trigger a search.
 - Select a bundled skill to add its instructions to the conversation. Skills do not install or grant access to tools.
-- **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens. A task is skipped if its local or hosted setting changed, it gained search access, or it predates permission tracking. Its text remains in Activity for manual rescheduling.
-- **Settings → Appearance → Dev mode** is off by default. It shows time to first visible text and tokens per second when the streaming server provides timing or token counts.
+- **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens. A task is skipped if its inference endpoint changed, it gained search access, it would use a different search provider, or it predates destination tracking. Its text remains in Activity for manual rescheduling.
+- **Settings → General → Dev mode** is off by default. It shows time to first visible text and tokens per second when the streaming server provides timing or token counts.
 
 ## Rich replies and images
 
-Use **Shift+Enter** for a new line and **Enter** to send. Right-click a sent message to copy it. Scroll wide tables with Shift+wheel. Older messages load in pages of 60. Oncilla keeps up to eight inactive drafts with attachments in memory until you quit. A draft returns only in the same chat with its original hosted and search settings. Clearing history discards all drafts for that bot.
+Use **Shift+Enter** for a new line and **Enter** to send. Right-click a sent message to copy it. Scroll wide tables with Shift+wheel. Older messages load in pages of 60. Oncilla keeps up to eight inactive drafts with attachments in memory until you quit. A draft returns only in the same chat with its original model endpoint and search provider. Clearing history discards all drafts for that bot.
 
-Replies render in native GPUI. Use **Copy code** on a highlighted code block, copy a table as tab-separated cells, or select text and right-click to draft an explanation. Click an equation to enlarge it, copy its LaTeX or ask for an explanation. **Settings → Appearance → Animate replies** controls the spell animation while waiting for the first visible text and the fade during streaming. Turn it off for a static thinking indicator.
+Replies render in native GPUI. Use **Copy code** on a highlighted code block, copy a table as tab-separated cells, or select text and right-click to draft an explanation. Click an equation to enlarge it, copy its LaTeX or ask for an explanation. **Settings → General → Animate replies** controls the spell animation while waiting for the first visible text and the fade during streaming. Turn it off for a static thinking indicator.
 
 Right-click a reply to view its source or save Markdown, LaTeX or PDF to a new file. Markdown preserves the reply text. LaTeX export supports a restricted set of math commands and escapes other content. The PDF layout simplifies formatting and renders supported display equations. Oncilla does not run a TeX engine or check whether the model's equations are true.
 
-Paste an image with **Ctrl+V** in the composer or use the image button. Use a vision-capable model that accepts OpenAI-style `image_url` content. Oncilla accepts one PNG, JPEG or WebP up to 8 MiB and 24 megapixels, limits the long edge to 1600 pixels and sends a re-encoded PNG to the selected model for that turn. Hosted models receive the image when enabled. The text prompt can go to Brave and a selected peer bot. The image stays out of those requests and subsequent turns. A small preview remains in local history.
+Paste an image with **Ctrl+V** in the composer or use the image button. Use a vision-capable model that accepts OpenAI-style `image_url` content. Oncilla accepts one PNG, JPEG or WebP up to 8 MiB and 24 megapixels, limits the long edge to 1600 pixels and sends a re-encoded PNG to the selected model for that turn. Hosted models receive the image when enabled. The text prompt can go to the configured search provider and a selected peer bot. The image stays out of those requests and subsequent turns. A small preview remains in local history.
 
-The header shows when hosted inference or Brave is enabled. New Brave source links appear separately below the answer. Copying or exporting the answer includes the model text only. When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
+The header shows when hosted inference or web search is enabled. Search source links appear separately below the answer. Copying or exporting the answer includes the model text only. When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
 
 ## Optional configuration
 
-Set these environment variables before launching. Keep API keys outside the repository.
+**Settings → Web search** offers Off, Brave, Tavily and Exa. Each enabled provider receives up to 32 words and 300 characters from each question, including scheduled tasks. Only Brave supports image and place cards and one-time area sharing.
+
+Oncilla stores keys entered in Settings in the desktop keyring. Unlock the Secret Service collection before saving a key. Each key is tied to its destination. Removing a saved key or changing its destination detaches it when you save. Oncilla uses the matching environment key when no saved key exists. Set any environment variables before launching. Keep API keys outside the repository.
 
 | Variable | Purpose |
 | --- | --- |
-| `ONCILLA_LOCAL_URL` | Full HTTP chat completions URL on `127.0.0.1` or `[::1]`. |
-| `ONCILLA_HOSTED_URL`, `ONCILLA_API_KEY` | Trusted HTTPS chat completions URL and bearer token. Enable hosted inference per bot. The provider receives the prompt and applicable conversation, memory, skill and research context. |
-| `BRAVE_SEARCH_API_KEY` | Enable Brave Search per bot. Search sends up to 32 words and 300 characters of the current question to Brave, including for local models. |
+| `ONCILLA_LOCAL_URL` | Initial HTTP endpoint on `127.0.0.1` or `[::1]`. |
+| `ONCILLA_HOSTED_URL`, `ONCILLA_API_KEY` | Default hosted HTTPS endpoint and optional token. The token applies only to that endpoint. Enable hosted inference per bot. The provider receives the prompt and applicable conversation, memory, skill and research context. |
+| `BRAVE_SEARCH_API_KEY` | Brave search key. |
+| `TAVILY_API_KEY`, `EXA_API_KEY` | Keys for Tavily and Exa respectively. |
 | `ONCILLA_PROFILE_DIR` | Absolute path to an existing trusted folder synced by a service you control. Saving a profile exports its name and avatar. Startup imports these files. Chats, model preferences, rules and prompts stay out of the folder. Anyone who can write to it can change bot identities. |
 | `ONCILLA_VM_HOST`, `ONCILLA_VM_NAME` | Optional SSH alias for the hypervisor and libvirt domain for **Check VM status**. |
 | `ONCILLA_VM_GUEST`, `ONCILLA_GUEST_SSH_CONFIG` | SSH alias for the guest and optional absolute path to a trusted, private SSH config owned by your user (mode 0600, no links). |
@@ -49,7 +54,7 @@ Set these environment variables before launching. Keep API keys outside the repo
 
 Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews and search cards. New tool approval records contain the target name only. Older records may still include command text or arguments. The directory is private to the user and the database uses mode 0600. One Oncilla process can open a workspace at a time. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
 
-Local and hosted messages and memories have separate model context. On upgrade, older messages remain visible and older notes appear as **Archived**. Oncilla excludes records without a known provider setting from model requests. To use an archived note again, save it under the intended provider. The bot's system prompt and rules remain shared across both settings. Changing the endpoint within one setting keeps its context.
+Oncilla scopes messages and memories to each model endpoint. Earlier records without endpoint metadata remain visible and stay out of model requests. To use an older note again, save it under the intended endpoint. System prompts and rules follow the bot across endpoints.
 
 ## Computer
 
