@@ -181,12 +181,11 @@ fn search(agent: &ureq::Agent, text: &str, deep: bool) -> Result<(String, String
 impl Turn {
     pub fn run(self, mut log: impl FnMut(&str, &str)) -> Result<String> {
         let agent = client();
-        let mut system = format!(
-            "You are {}. {}\n{}",
-            self.bot.name,
-            self.bot.rules,
-            self.skill.unwrap_or_default()
-        );
+        let mut system = self.bot.system();
+        if let Some(skill) = self.skill {
+            system.push_str("\n\n");
+            system.push_str(skill);
+        }
         for note in self.memory.iter().take(12) {
             system.push_str(&format!("\nUser memory: {}", note.body));
         }
@@ -232,10 +231,7 @@ impl Turn {
                 vec![
                     message(
                         "system",
-                        &format!(
-                            "You are {}. Advise a colleague on this question. {}",
-                            other.name, other.rules
-                        ),
+                        &format!("{}\nAdvise a colleague on this question.", other.system()),
                     ),
                     message("user", text),
                 ],

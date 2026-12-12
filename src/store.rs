@@ -13,6 +13,7 @@ pub struct Bot {
     pub model: String,
     pub avatar: u32,
     pub rules: String,
+    pub prompt: String,
     pub hosted: bool,
     pub search: bool,
 }
@@ -56,7 +57,20 @@ impl Store {
  CREATE INDEX IF NOT EXISTS by_kind ON entries(bot,kind,id);
  CREATE INDEX IF NOT EXISTS due_tasks ON entries(due) WHERE due IS NOT NULL;
  CREATE TABLE IF NOT EXISTS prefs(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
- COMMIT;")?;
+ ")?;
+        for (field, definition) in [
+            ("search", "INTEGER NOT NULL DEFAULT 0"),
+            ("prompt", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !db
+                .prepare("SELECT * FROM bots")?
+                .column_names()
+                .any(|name|name==field)
+            {
+                db.execute_batch(&format!("ALTER TABLE bots ADD COLUMN {field} {definition}"))?;
+            }
+        }
+        db.execute_batch("COMMIT;")?;
         Ok(Self(db))
     }
     pub fn pref(&self, key: &str) -> Result<Option<u32>> {
@@ -75,7 +89,9 @@ impl Store {
     pub fn bots(&self) -> Result<Vec<Bot>> {
         Ok(self
             .0
-            .prepare("SELECT id,name,model,avatar,rules,hosted,search FROM bots ORDER BY id")?
+            .prepare(
+                "SELECT id,name,model,avatar,rules,hosted,search,prompt FROM bots ORDER BY id",
+            )?
             .query_map([], |r| {
                 Ok(Bot {
                     id: r.get(0)?,
@@ -85,6 +101,7 @@ impl Store {
                     rules: r.get(4)?,
                     hosted: r.get(5)?,
                     search: r.get(6)?,
+                    prompt: r.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -102,9 +119,22 @@ impl Store {
                 && !bot.model.contains(char::is_control),
             "Enter a valid model ID."
         );
+        ensure!(
+            bot.prompt.len() <= 16384,
+            "System prompts are limited to 16 KiB."
+        );
         ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
-        Ok(self.0.query_row("INSERT OR REPLACE INTO bots(id,name,model,avatar,rules,hosted,search) VALUES(NULLIF(?,0),?,?,?,?,?,?) RETURNING id",
- params![bot.id,bot.name,bot.model,bot.avatar,bot.rules,bot.hosted,bot.search],|r|r.get(0))?)
+        Ok(self.0.query_row(
+            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt)
+ VALUES(NULLIF(?,0),?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+ model=excluded.model,avatar=excluded.avatar,rules=excluded.rules,hosted=excluded.hosted,
+ search=excluded.search,prompt=excluded.prompt RETURNING id",
+            params![
+                bot.id, bot.name, bot.model, bot.avatar, bot.rules, bot.hosted, bot.search,
+                bot.prompt
+            ],
+            |r| r.get(0),
+        )?)
     }
     pub fn append(&self, bot: i64, chat: Option<i64>, kind: &str, text: &str) -> Result<i64> {
         self.0.execute(
@@ -205,6 +235,31 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn separate_system_prompts() -> Result<()> {
+        let db = Store::init(Connection::open_in_memory()?)?;
+        let mut main = db.bots()?.remove(0);
+        main.prompt = "Act as a tutor.\nAsk one question.".into();
+        main.rules = "Keep answers brief.".into();
+        db.save(&main)?;
+        let mut extra = main.clone();
+        extra.id = 0;
+        extra.prompt = "Work independently".into();
+        db.save(&extra)?;
+        let bots = db.bots()?;
+        assert_eq!(
+            bots[0].system(),
+            "Act as a tutor.\nAsk one question.\n\nRules\nKeep answers brief."
+        );
+        assert!(!bots[1].system().contains("tutor"));
+        assert!(
+            bots.last()
+                .unwrap()
+                .system()
+                .starts_with("Work independently")
+        );
+        Ok(())
+    }
+    #[test]
     fn isolation_and_erasure() -> Result<()> {
         let mut db = Store::init(Connection::open_in_memory()?)?;
         let chat = db.send(1, None, "old")?;
@@ -229,5 +284,20 @@ mod tests {
         assert!(db.remove(bot, id)?);
         assert!(!db.remove(bot, id)?);
         Ok(())
+    }
+}
+
+impl Bot {
+    pub fn system(&self) -> String {
+        let mut system = if self.prompt.trim().is_empty() {
+            format!("You are {}.", self.name)
+        } else {
+            self.prompt.clone()
+        };
+        if !self.rules.trim().is_empty() {
+            system.push_str("\n\nRules\n");
+            system.push_str(&self.rules);
+        }
+        system
     }
 }

@@ -78,6 +78,7 @@ impl Oncilla {
                 id: 0,
                 name: String::new(),
                 rules: String::new(),
+                prompt: String::new(),
                 avatar: 1,
                 model: b.model.clone(),
                 hosted: false,
@@ -86,6 +87,13 @@ impl Oncilla {
         } else {
             b.clone()
         };
+        if matches!(p, Panel::Create | Panel::Profile) {
+            self.prompt = cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .placeholder("Define this bot’s role, expertise and style…")
+                    .default_value(self.edit.prompt.clone())
+            });
+        }
         let fields = match p {
             Panel::Profile | Panel::Create => vec![
                 ("Bot name", self.edit.name.as_str()),
@@ -116,6 +124,7 @@ impl Oncilla {
                 self.edit.name = value(0);
                 self.edit.model = value(1);
                 self.edit.rules = value(2);
+                self.edit.prompt = self.prompt.read(cx).value().to_string();
                 if self.edit.search {
                     ensure!(
                         std::env::var("BRAVE_SEARCH_API_KEY").is_ok(),
@@ -160,7 +169,7 @@ impl Oncilla {
             .on_click(cx.listener(move |s, _, w, cx| s.show(p, w, cx)))
     }
     fn panel_content(&self, p: Panel, cx: &mut Context<Self>) -> Div {
-        let content = col().gap_3();
+        let content = col().gap_2();
         let id = self.bot().id;
         let save = |label: &'static str, cx: &mut Context<Self>| {
             button("save")
@@ -198,6 +207,7 @@ content
  .when(self.edit.hosted,|d|d.child(hint("Messages, context and saved memories go to your configured provider.")))
  .child(setting("Brave Search",self.edit.search).on_click(cx.listener(|s,_,_,cx|{s.edit.search = !s.edit.search;cx.notify()})))
  .when(self.edit.search,|d|d.child(hint("Sends up to 32 words of each new question to Brave, including scheduled prompts.")))
+ .child(section("System prompt")).child(Textarea::new(&self.prompt).h(px(88.)))
  .child(section("Rules")).child(Input::new(&self.fields[2])).child(save(if p==Panel::Create{"Create bot"}else{"Save changes"},cx))
  .when(p==Panel::Profile,|d|d.child(div().h(px(1.)).bg(rgb(LINE))).child(Self::link(Panel::Memory,I::Brain,cx)).child(Self::link(Panel::Privacy,I::MessagesSquare,cx)).child(Self::link(Panel::Appearance,I::SlidersHorizontal,cx)))
 },
