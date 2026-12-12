@@ -168,6 +168,7 @@ impl Oncilla {
                 self.peer.map(|i| self.bots[i].clone())
             },
         };
+        let peer = turn.peer.as_ref().map(|b| b.id);
         if !scheduled {
             self.chat_id = Some(thread);
         }
@@ -187,10 +188,16 @@ impl Oncilla {
             while let Ok((kind, text)) = rx.recv().await {
                 if view
                     .update(cx, |s, cx| {
-                        if let Err(e) = s.db.append(id, Some(thread), &kind, &text) {
+                        let stored = match (peer, kind.as_str()) {
+                            (Some(target), "dm" | "handoff") => {
+                                s.db.dm(id, thread, target, &kind, &text)
+                            }
+                            _ => s.db.append(id, Some(thread), &kind, &text).map(|_| ()),
+                        };
+                        if let Err(e) = stored {
                             s.alert = Some(e.to_string());
                         }
-                        if s.bot().id == id {
+                        if s.bot().id == id || Some(s.bot().id) == peer {
                             s.refresh(cx);
                             if s.chat_id == Some(thread) {
                                 s.scroll.scroll_to_bottom();

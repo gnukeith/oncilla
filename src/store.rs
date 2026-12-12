@@ -65,12 +65,25 @@ impl Store {
             if !db
                 .prepare("SELECT * FROM bots")?
                 .column_names()
-                .any(|name|name==field)
+                .any(|name| name == field)
             {
                 db.execute_batch(&format!("ALTER TABLE bots ADD COLUMN {field} {definition}"))?;
             }
         }
-        db.execute_batch("COMMIT;")?;
+        if !db
+            .prepare("SELECT * FROM entries")?
+            .column_names()
+            .any(|name| name == "peer")
+        {
+            db.execute_batch("ALTER TABLE entries ADD COLUMN peer INTEGER REFERENCES bots(id);")?;
+        }
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS first_messages ON entries(bot,id) WHERE chat=id;
+         CREATE INDEX IF NOT EXISTS scheduled ON entries(bot,due) WHERE due IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS expiry ON entries(bot,at);
+         CREATE INDEX IF NOT EXISTS inbox ON entries(peer,id) WHERE peer IS NOT NULL;
+         COMMIT;",
+        )?;
         Ok(Self(db))
     }
     pub fn pref(&self, key: &str) -> Result<Option<u32>> {
@@ -143,6 +156,13 @@ impl Store {
         )?;
         Ok(self.0.last_insert_rowid())
     }
+    pub fn dm(&self, bot: i64, chat: i64, peer: i64, kind: &str, text: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO entries(bot,chat,peer,kind,body) VALUES(?,?,?,?,?)",
+            params![bot, chat, peer, kind, text],
+        )?;
+        Ok(())
+    }
     pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 16384,
@@ -163,13 +183,13 @@ impl Store {
     pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
         let sql = match kind {
             "chat" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant','error') ORDER BY id DESC LIMIT 60"
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant','error','handoff') ORDER BY id DESC LIMIT 60"
             }
             "history" => {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
             }
             "activity" => {
-                "SELECT id,kind,substr(body,1,2000),at FROM entries WHERE bot=?1 AND kind IN ('assistant','error','event','dm') ORDER BY id DESC LIMIT 50"
+                "SELECT id,kind,substr(body,1,2000),at FROM entries WHERE (bot=?1 OR peer=?1) AND kind IN ('assistant','error','event','dm') ORDER BY id DESC LIMIT 50"
             }
             "tasks" => {
                 "SELECT id,kind,body,due FROM entries WHERE bot=?1 AND due IS NOT NULL ORDER BY due LIMIT 50"
@@ -225,9 +245,15 @@ impl Store {
         )? == 1)
     }
     pub fn clear(&self, bot: i64, days: i64) -> Result<()> {
-        let cutoff = if days == 0 { 0 } else { now() - days * 86400 };
-        self.0
-            .execute("DELETE FROM entries WHERE bot=? AND at>=?", [bot, cutoff])?;
+        let cutoff = if days == 0 {
+            i64::MIN
+        } else {
+            now() - days * 86400
+        };
+        self.0.execute(
+            "DELETE FROM entries WHERE (bot=?1 OR peer=?1) AND at>=?2",
+            [bot, cutoff],
+        )?;
         Ok(())
     }
 }
@@ -257,6 +283,17 @@ mod tests {
                 .system()
                 .starts_with("Work independently")
         );
+        Ok(())
+    }
+    #[test]
+    fn shared_direct_messages_are_not_peer_chat_history() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let thread = db.send(1, None, "hello")?;
+        db.dm(1, thread, 2, "dm", "advice")?;
+        assert_eq!(db.recent(2, None, "activity")?.len(), 1);
+        assert!(db.recent(2, Some(thread), "chat")?.is_empty());
+        db.clear(2, 0)?;
+        assert!(db.recent(1, None, "activity")?.is_empty());
         Ok(())
     }
     #[test]

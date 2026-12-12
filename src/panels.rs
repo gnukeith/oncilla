@@ -231,7 +231,7 @@ content.child(Self::link(Panel::Profile,I::Settings2,cx)).child(Self::link(Panel
 content.child(hint("Run once in a new chat. Overdue tasks run when Oncilla reopens.")).child(Input::new(&self.fields[0])).child(section("Delay in minutes")).child(Input::new(&self.fields[1])).child(save("Schedule",cx))
 },
  Panel::Delegate=> {
-content.child(hint("Send your next question to one bot for advice. It gets no chat history or memories. Both messages appear in Activity.")).children(self.bots.iter().enumerate().filter(|(_,b)|b.id!=id).map(|(ix,b)|button(("peer",ix)).justify_start().child(b.avatar(24.)).child(b.name.clone()).child(fill()).child(hint(if b.hosted{"Hosted"}else{"Local"})).on_click(cx.listener(move|s,_,_,cx|{s.peer=Some(ix);s.panel=None;cx.notify()}))))
+content.child(hint("Send your next question to one bot for advice. It gets no chat history or memories. Both bots can see this exchange in Activity. Only bots using the same provider type appear here.")).children(self.bots.iter().enumerate().filter(|(_,b)|b.id!=id && b.hosted==self.bot().hosted).map(|(ix,b)|button(("peer",ix)).justify_start().child(b.avatar(24.)).child(b.name.clone()).child(fill()).child(hint(if b.hosted{"Hosted"}else{"Local"})).on_click(cx.listener(move|s,_,_,cx|{s.peer=Some(ix);s.panel=None;cx.notify()}))))
 },
  Panel::Memory=> {
 content.child(hint("The newest 12 notes are included in this bot’s conversations.")).child(Input::new(&self.fields[0])).child(save("Remember",cx)).children(self.items.iter().map(|e|self.removable(e,cx)))
@@ -240,7 +240,7 @@ content.child(hint("The newest 12 notes are included in this bot’s conversatio
 content.child(hint("Clear this bot’s messages, activity, memories and tasks created in the selected period. Profile and rules stay."))
  .child(row().flex_wrap().gap_1().children([(1,"24 hours"),(7,"7 days"),(30,"30 days"),(0,"All time")].into_iter().map(|(days,label)|button(label).bg(rgb(TILE)).child(label).on_click(cx.listener(move|s,_,_,cx|{s.confirm=Some(days);cx.notify()})))))
  .when_some(self.confirm,|d,days|d.child(button("delete").text_color(rgb(0xffa3a0)).child(if days==0{"Confirm full reset".to_string()}else{format!("Confirm clearing {days} day(s)")}).on_click(cx.listener(move|s,_,w,cx|{
- if s.pending.contains(&id){s.alert=Some("Wait for this bot to finish first.".into());cx.notify();return}
+ if !s.pending.is_empty(){s.alert=Some("Wait for this bot to finish first.".into());cx.notify();return}
  match s.db.clear(id,days){Ok(())=>s.home(s.active,w,cx),Err(e)=>{s.alert=Some(e.to_string());cx.notify()}}
  }))))
  .child(section("Recent conversations")).children(self.items.iter().map(|e|{

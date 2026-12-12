@@ -479,6 +479,30 @@ impl Oncilla {
                     .gap(px(if self.compact { 8. } else { 20. }))
                     .py_3()
                     .children(self.messages.iter().map(|entry| {
+                        if entry.kind == "handoff" {
+                            let target = entry.body.parse::<i64>().ok();
+                            let mut status = row().w_full().justify_center();
+                            if let Some(peer) = self.bots.iter().find(|b| Some(b.id) == target) {
+                                status = status.child(
+                                    button(("handoff", entry.id as usize))
+                                        .rounded_full()
+                                        .bg(rgb(TILE))
+                                        .px_3()
+                                        .child(peer.avatar(21.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(rgb(0xc9cbd0))
+                                                .child(format!("{} DM’d {}", bot.name, peer.name)),
+                                        )
+                                        .child(icon(I::ChevronRight, 13.).text_color(rgb(SOFT)))
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.show(Panel::Activity, w, cx)
+                                        })),
+                                );
+                            }
+                            return status;
+                        }
                         let user = entry.kind == "user";
                         row()
                             .w_full()
