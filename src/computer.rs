@@ -111,7 +111,8 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
         "2",
         "30",
         "/usr/bin/ssh",
-        "-T",
+        "-tt",
+        "-oEscapeChar=none",
         "-oControlMaster=no",
         "-oControlPath=none",
         "-oConnectTimeout=10",
@@ -133,7 +134,13 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
     let mut lock = lease.lock().unwrap();
     ensure!(!lock.cancelled, "Control transferred.");
     let mut child = cmd
-        .args(["--", alias, "sh -s 2>&1"])
+        // A PTY hangup signals the foreground job on disconnect. Refuse a
+        // server that silently falls back to a pipe. Keep SSH escapes off.
+        .args([
+            "--",
+            alias,
+            r#"test -t 0 && IFS= read -r cmd && exec sh -c "$cmd" </dev/null"#,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -149,7 +156,11 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
     lock.process = Some(handle);
     // Serialize the (at most 257 byte) write with revocation, never the response.
     let result = (|| -> Result<Vec<u8>> {
-        writeln!(child.stdin.take().context("Missing SSH stdin")?, "{input}")?;
+        // Keep stdin open until the command finishes. EOF can hang up a PTY.
+        writeln!(
+            child.stdin.as_mut().context("Missing SSH stdin")?,
+            "{input}"
+        )?;
         drop(lock);
         let mut buf = Vec::new();
         child
@@ -174,11 +185,12 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
         !matches!(status.code(), Some(255 | 124) | None),
         "SSH failed or timed out. Check the guest alias and pinned host key."
     );
-    Ok(format!(
-        "Exit {}\n{}",
-        status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&bytes)
-    ))
+    let output = String::from_utf8_lossy(&bytes);
+    let output = output
+        .strip_prefix(input)
+        .and_then(|s| s.strip_prefix("\r\n"))
+        .unwrap_or(&output);
+    Ok(format!("Exit {}\n{output}", status.code().unwrap_or(-1)))
 }
 
 #[derive(Default)]
