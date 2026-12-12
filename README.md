@@ -21,7 +21,7 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, develop
 
 ## Rich replies and images
 
-Use **Shift+Enter** for a new line and **Enter** to send. Right-click a sent message to copy it. Scroll wide tables with Shift+wheel. Older messages load in pages of 60. Oncilla keeps up to eight inactive drafts with attachments in memory until you quit. Clearing history discards all drafts for that bot.
+Use **Shift+Enter** for a new line and **Enter** to send. Right-click a sent message to copy it. Scroll wide tables with Shift+wheel. Older messages load in pages of 60. Oncilla keeps up to eight inactive drafts with attachments in memory until you quit. A draft returns only in the same chat with its original hosted and search settings. Clearing history discards all drafts for that bot.
 
 Replies render in native GPUI. Use **Copy code** on a highlighted code block, copy a table as tab-separated cells, or select text and right-click to draft an explanation. Click an equation to enlarge it, copy its LaTeX or ask for an explanation. **Settings → Appearance → Animate replies** controls the spell animation while waiting for the first visible text and the fade during streaming. Turn it off for a static thinking indicator.
 
@@ -29,7 +29,7 @@ Right-click a reply to view its source or save Markdown, LaTeX or PDF to a new f
 
 Paste an image with **Ctrl+V** in the composer or use the image button. Use a vision-capable model that accepts OpenAI-style `image_url` content. Oncilla accepts one PNG, JPEG or WebP up to 8 MiB and 24 megapixels, limits the long edge to 1600 pixels and sends a re-encoded PNG to the selected model for that turn. Hosted models receive the image when enabled. The text prompt can go to Brave and a selected peer bot. The image stays out of those requests and subsequent turns. A small preview remains in local history.
 
-When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
+The header shows when hosted inference or Brave is enabled. New Brave source links appear separately below the answer. Copying or exporting the answer includes the model text only. When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
 
 ## Optional configuration
 
@@ -42,12 +42,12 @@ Set these environment variables before launching. Keep API keys outside the repo
 | `BRAVE_SEARCH_API_KEY` | Enable Brave Search per bot. Search sends up to 32 words and 300 characters of the current question to Brave, including for local models. |
 | `ONCILLA_PROFILE_DIR` | Absolute path to an existing trusted folder synced by a service you control. Saving a profile exports its name and avatar. Startup imports these files. Chats, model preferences, rules and prompts stay out of the folder. Anyone who can write to it can change bot identities. |
 | `ONCILLA_VM_HOST`, `ONCILLA_VM_NAME` | Optional SSH alias for the hypervisor and libvirt domain for **Check VM status**. |
-| `ONCILLA_VM_GUEST`, `ONCILLA_GUEST_SSH_CONFIG` | SSH alias for the guest and optional absolute path to a trusted SSH config. |
+| `ONCILLA_VM_GUEST`, `ONCILLA_GUEST_SSH_CONFIG` | SSH alias for the guest and optional absolute path to a trusted, private SSH config owned by your user (mode 0600, no links). |
 | `ONCILLA_VM_DISPLAY` | Absolute path to a private Unix socket for the live QEMU display. |
 | `ONCILLA_MCP_CONFIG` | Absolute path to a trusted JSON file for local stdio MCP servers. |
 | `ONCILLA_PLUGIN` | Path to a compiled JavaScript suggestion expression. Use **Extensions** to reload it after editing. |
 
-Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews and search cards. New tool approval records contain the target name only. Older records may still include command text or arguments. The directory is private to the user and the database uses mode 0600. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
+Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews and search cards. New tool approval records contain the target name only. Older records may still include command text or arguments. The directory is private to the user and the database uses mode 0600. One Oncilla process can open a workspace at a time. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
 
 Local and hosted messages and memories have separate model context. On upgrade, older messages remain visible and older notes appear as **Archived**. Oncilla excludes records without a known provider setting from model requests. To use an archived note again, save it under the intended provider. The bot's system prompt and rules remain shared across both settings. Changing the endpoint within one setting keeps its context.
 
@@ -65,13 +65,14 @@ ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
   -L "$XDG_RUNTIME_DIR/oncilla/screen.sock:/private/path/screen.sock" vm-host
 ```
 
-- **Guest terminal** requires a separate trusted SSH alias, pinned host key, noninteractive login, PTY support and an unprivileged Linux guest account with a POSIX shell. Use a disposable VM without sensitive host mounts. The client needs Linux pidfds, OpenSSH and GNU timeout. Hypervisor status separately uses read-only `virsh domstate` over SSH.
+- **Guest terminal** requires a separate trusted SSH alias, pinned host key, noninteractive login, PTY support and an unprivileged Linux guest account with a POSIX shell. Use a disposable VM without sensitive host mounts. Set a dedicated `IdentityFile` for each SSH alias. Oncilla uses `IdentitiesOnly=yes` and disables automatic host key updates. The client needs Linux pidfds, OpenSSH and GNU timeout. Hypervisor status separately uses read-only `virsh domstate` over SSH.
 - Describe a task, click **Prepare request** and review the full shell command before choosing **Run once** or **Decline**. The guest shell can change or destroy anything the account can access. The command runs over SSH with a 30-second timeout. The local model summarizes bounded text output. It does not see the framebuffer or operate the mouse.
+- Use **Stop** in Computer or Connected apps to cancel a pending request or signal its local SSH or MCP process. A model call already in progress may finish before the panel is ready again.
 - Click the preview, then **Take control** to send keyboard and pointer input. This discards pending proposals and interrupts the active guest SSH connection. A terminal hangup normally stops the foreground job. Detached jobs or processes ignoring hangup can continue. Takeover cannot undo earlier changes or stop a separate MCP service. **Release control** returns to viewing and never replays an approval.
 
 ## Connected apps
 
-Use **Activity → Connected apps** on the local primary bot. Choosing a server starts its executable to discover tools. Choose a tool, describe a task and review the exact JSON arguments before approving a single call. Each call starts a fresh stdio session. Tool output goes to the local model for a summary.
+Use **Activity → Connected apps** on the local primary bot. MCP process control requires Linux pidfds. Choosing a server starts its executable to discover tools. Choose a tool, describe a task and review the exact JSON arguments before approving a single call. Each call starts a fresh stdio session. Tool output goes to the local model for a summary.
 
 **Only configure trusted servers.** They run as your OS account outside the plugin sandbox, even during discovery. They receive HOME, a limited PATH and their configured environment. Keep the config outside the repository. Oncilla requires a regular file owned by your account without group or other access, symlinks or extra hard links. Use mode 0600. The server starts with / as its working directory. Prefer a test vault or board and narrowly scoped credentials.
 

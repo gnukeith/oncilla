@@ -4,7 +4,7 @@ Oncilla runs with the desktop user's permissions. Treat model output, search res
 
 ## What has a proof
 
-The application depends on the Rust library in `verification/`. Google Anneal captures every function of that library as compiler MIR. The Lean specification checks the ordered function identities, and the proof establishes termination and the exact result for every Boolean input to each function.
+The application depends on the Rust library in `verification/`. Google Anneal captures every function of that library as compiler MIR. The Lean specification checks the ordered function identities. The proof establishes termination and the exact result for all 96 Boolean input combinations across the six functions.
 
 | Rust function | Condition for permission |
 | --- | --- |
@@ -24,7 +24,8 @@ These results assume correct compiler capture, Anneal's experimental pointer-fre
 
 ## Operational boundaries
 
-- **Commands and MCP tools.** Review the target and full input before approval. SSH can run arbitrary shell commands in the guest. Manual takeover revokes unspent authority and signals an active guest connection. Detached jobs, completed effects and already dispatched MCP calls can survive. MCP discovery itself launches a trusted executable outside the plugin sandbox. Use private config files, restricted credentials, disposable guests and separate accounts.
+- **Commands and MCP tools.** Review the target and full input before approval. SSH can run arbitrary shell commands in the guest. Stop and manual takeover revoke unspent authority and signal the tracked SSH or MCP process through a Linux pidfd. A local model request already in flight may continue. Detached jobs, completed effects and already dispatched MCP calls can survive. MCP discovery itself launches a trusted executable outside the plugin sandbox. Use private config files, restricted credentials, disposable guests and separate accounts.
+- **Workspace.** An advisory file lock prevents two current Oncilla processes from using the same database concurrently. It cannot prevent direct SQLite writes by other programs or earlier releases. Keep the workspace on a local filesystem with working locks. Sync only the profile directory. Synced names and images affect display, so verify the selected bot and external destinations before sending private information.
 - **Privacy.** Local and hosted inference are separate categories. Two endpoints in the same category share history. System prompts and rules apply to both. Search sends the current question excerpt to Brave even on a local bot. A one-question location grant can cover multiple research queries. Search results, model answers and exports can still reveal private information.
 - **Upgrades.** Existing messages and notes without provider metadata remain visible but stay out of model context. Review and recreate any pending tasks that predate permission tracking. Skipped tasks appear in Activity. Older approval logs can contain tool arguments. Clear affected history if necessary and rotate any exposed credentials.
 - **Extensions.** Bubblewrap, user namespaces, process limits and host validation restrict QuickJS plugins. Sandbox setup failure disables plugin loading. This provides no protection against a compromised kernel or all possible native runtime bugs.
