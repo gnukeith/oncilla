@@ -206,7 +206,6 @@ impl Oncilla {
                         if kind == "stream" {
                             s.streaming.entry(thread).or_default().push_str(&text);
                             if s.chat_id == Some(thread) {
-                                s.scroll.scroll_to_bottom();
                                 cx.notify()
                             }
                             return;
@@ -233,9 +232,6 @@ impl Oncilla {
                                 || s.panel == Some(Panel::Activity))
                         {
                             s.refresh(cx);
-                            if s.chat_id == Some(thread) {
-                                s.scroll.scroll_to_bottom();
-                            }
                         }
                     })
                     .is_err()

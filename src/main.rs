@@ -485,6 +485,10 @@ impl Oncilla {
         )
     }
     fn chat(&self, cx: &mut Context<Self>) -> Div {
+        // Follow new receipts, streamed text and sidebar reflow only while at the bottom.
+        if self.scroll.max_offset().y + self.scroll.offset().y <= px(1.) {
+            self.scroll.scroll_to_bottom();
+        }
         let width = if self.wide { 1200. } else { 800. };
         let bot = self.bot();
         col()
