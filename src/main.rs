@@ -351,10 +351,7 @@ impl Oncilla {
                 button("activity")
                     .h(px(40.))
                     .gap_2()
-                    .when(bot.photo.is_some(), |d| d.child(bot.avatar(24.)))
-                    .when(bot.photo.is_none(), |d| {
-                        d.child(icon(I::Bot, 21.).text_color(rgb(MINT)))
-                    })
+                    .child(bot.avatar(26.))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
