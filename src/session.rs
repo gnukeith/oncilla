@@ -227,6 +227,8 @@ impl Oncilla {
             self.chat_id = Some(thread);
         }
         self.pending.insert(id);
+        // Track the wait on this conversation, independently of bot-wide tool work.
+        self.streaming.insert(thread, String::new());
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
             let result = turn.run(|kind, msg| {
@@ -249,7 +251,9 @@ impl Oncilla {
                             }
                             return;
                         }
-                        s.streaming.remove(&thread);
+                        if matches!(kind, "assistant" | "error") {
+                            s.streaming.remove(&thread);
+                        }
                         let stored = match (peer, kind) {
                             (Some(target), "dm" | "handoff") => {
                                 s.db.dm(id, thread, target, kind, &text)
@@ -282,6 +286,7 @@ impl Oncilla {
                 }
             }
             let _ = view.update(cx, |s, cx| {
+                s.streaming.remove(&thread);
                 s.pending.remove(&id);
                 cx.notify()
             });
@@ -297,6 +302,7 @@ impl Oncilla {
         if !self.pending.insert(id) {
             return;
         }
+        self.tools.status = Some("Checking VM status…".into());
         let task = cx.background_spawn(async move { engine::inspect(permit) });
         cx.spawn(async move |view, cx| {
             let status = task.await.unwrap_or_else(|e| e.to_string());

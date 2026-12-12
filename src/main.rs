@@ -13,6 +13,7 @@ mod plugins;
 mod rich;
 mod session;
 mod stream;
+mod thinking;
 mod widgets;
 use panels::Panel;
 const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
@@ -676,25 +677,30 @@ impl Oncilla {
                             )
                     }))
                     .when_some(
-                        self.chat_id.and_then(|id| self.streaming.get(&id)),
-                        |d, text| {
-                            d.child(row().items_start().gap_3().child(bot.avatar(30.)).child(
-                                div().flex_1().min_w_0().child(self.rich(
-                                    -self.chat_id.unwrap(),
-                                    text.clone().into(),
-                                    w,
-                                    cx,
-                                )),
-                            ))
+                        self.chat_id
+                            .and_then(|id| self.streaming.get(&id).map(|text| (id, text))),
+                        |d, (id, text)| {
+                            let body = if text.trim_start().is_empty() {
+                                thinking::spell(id, self.motion)
+                            } else {
+                                self.rich(-id, text.clone().into(), w, cx)
+                            };
+                            d.child(
+                                row().items_start().gap_3().child(bot.avatar(30.)).child(
+                                    col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(bot.name.clone()),
+                                        )
+                                        .child(body),
+                                ),
+                            )
                         },
                     ),
-            )
-            .when(
-                self.pending.contains(&bot.id)
-                    && !self
-                        .chat_id
-                        .is_some_and(|id| self.streaming.contains_key(&id)),
-                |d| d.child(section("Working…")),
             )
             .when_some(self.alert.clone(), |d, text| {
                 d.child(div().text_color(rgb(0xffadab)).child(text))
@@ -842,6 +848,38 @@ fn main() -> anyhow::Result<()> {
 mod ui_tests {
     use super::{Oncilla, Panel, Store};
     use gpui_kit::{AppContext, TestAppContext, base};
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn thinking_follows_the_chat_until_visible_text(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let chat = db.send(1, None, "question").unwrap();
+        let bots = db.bots().unwrap();
+        let mut view = None;
+        let (_root, cx) = cx.add_window_view(|w, cx| {
+            let app = cx.new(|cx| Oncilla::new(db, bots, w, cx));
+            view = Some(app.clone());
+            base::Root::new(app, w, cx)
+        });
+        let app = view.unwrap();
+        for (active, text, waiting) in [
+            (Some(chat), "", true),
+            (None, "", false),
+            (Some(chat), "\n", true),
+            (Some(chat), "\nHello", false),
+        ] {
+            cx.update(|w, cx| {
+                app.update(cx, |s, cx| {
+                    s.motion = false;
+                    s.streaming.insert(chat, text.into());
+                    s.open_chat(active, w, cx);
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("thinking").is_some(), waiting);
+        }
+    }
+
     #[gpui_kit::test]
     fn picture_selection_and_receipt_privacy(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
