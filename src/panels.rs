@@ -1,5 +1,7 @@
 use super::*;
+mod settings;
 use anyhow::{Result, ensure};
+pub(super) use settings::Editor;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Panel {
     Activity,
@@ -8,6 +10,8 @@ pub(super) enum Panel {
     Profile,
     Create,
     Appearance,
+    Model,
+    Web,
     Privacy,
     Extensions,
     Skills,
@@ -16,14 +20,28 @@ pub(super) enum Panel {
     Delegate,
 }
 impl Panel {
+    pub(super) fn settings(self) -> bool {
+        matches!(
+            self,
+            Self::Profile
+                | Self::Create
+                | Self::Model
+                | Self::Web
+                | Self::Appearance
+                | Self::Memory
+                | Self::Privacy
+        )
+    }
     fn title(self) -> &'static str {
         match self {
             Self::Activity => "Activity",
             Self::Computer => "Computer",
             Self::Apps => "Connected apps",
-            Self::Profile => "Bot settings",
+            Self::Profile => "Bot profile",
+            Self::Model => "Model",
+            Self::Web => "Web search",
             Self::Create => "New bot",
-            Self::Appearance => "Appearance",
+            Self::Appearance => "General",
             Self::Privacy => "Chat history",
             Self::Extensions => "Extensions",
             Self::Skills => "Skills",
@@ -50,7 +68,9 @@ fn hint(s: impl Into<SharedString>) -> Div {
 fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
     button(id)
         .justify_start()
-        .px_0()
+        .h(px(50.))
+        .px_4()
+        .flex_shrink_0()
         .child(id)
         .child(fill())
         .child(
@@ -73,7 +93,7 @@ impl Oncilla {
         if self.panel == Some(p) && matches!(p, Panel::Profile | Panel::Create) {
             return;
         }
-        self.form_error = None;
+        let entering = p.settings() && self.editor.is_none();
         self.note_offset = 0;
         if self.panel != Some(p) {
             self.tools.discard_review();
@@ -88,40 +108,39 @@ impl Oncilla {
         self.confirm = None;
         self.menu = false;
         self.alert = None;
-        let b = self.bot();
-        let create = p == Panel::Create;
-        self.edit = if create {
-            Bot {
-                id: 0,
-                name: String::new(),
-                rules: String::new(),
-                prompt: String::new(),
-                avatar: 1,
-                photo: None,
-                model: b.model.clone(),
-                hosted: false,
-                search: false,
-                provider: Provider::Brave,
-                endpoint: providers::default_url(false),
-                model_key: None,
-                search_key: None,
-            }
-        } else {
-            b.clone()
-        };
-        if matches!(p, Panel::Create | Panel::Profile) {
+        if entering {
+            let b = self.bot();
+            let create = p == Panel::Create;
+            self.edit = if create {
+                Bot {
+                    id: 0,
+                    name: String::new(),
+                    rules: String::new(),
+                    prompt: String::new(),
+                    avatar: 1,
+                    photo: None,
+                    model: b.model.clone(),
+                    hosted: false,
+                    search: false,
+                    provider: Provider::Brave,
+                    endpoint: providers::default_url(false),
+                    model_key: None,
+                    search_key: None,
+                }
+            } else {
+                b.clone()
+            };
             self.prompt = cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .placeholder("Define this bot’s role, expertise and style…")
                     .default_value(self.edit.prompt.clone())
             });
+            self.editor = Some(Editor::new(&self.edit, w, cx));
+        }
+        if let Some(editor) = &self.editor {
+            editor.focus.focus(w, cx);
         }
         let fields = match p {
-            Panel::Profile | Panel::Create => vec![
-                ("Bot name", self.edit.name.as_str()),
-                ("Model ID", self.edit.model.as_str()),
-                ("How should this bot respond?", self.edit.rules.as_str()),
-            ],
             Panel::Computer | Panel::Apps => vec![("What should I do?", "")],
             Panel::Memory => vec![("Remember this…", "")],
             Panel::Schedule => vec![("What should I do?", ""), ("Delay in minutes", "60")],
@@ -139,51 +158,9 @@ impl Oncilla {
             .collect();
         self.refresh(cx);
     }
-    fn apply(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    fn apply(&mut self, p: Panel, cx: &mut Context<Self>) -> Result<()> {
         let value = |i: usize| self.fields[i].read(cx).value().trim().to_owned();
-        let id = self.bot().id;
         match p {
-            Panel::Profile | Panel::Create => {
-                ensure!(
-                    p == Panel::Create || !self.pending.contains(&id),
-                    "Wait for the bot to finish before changing its profile."
-                );
-                self.edit.name = value(0);
-                self.edit.model = value(1);
-                self.edit.rules = value(2);
-                self.edit.prompt = self.prompt.read(cx).value().to_string();
-                if self.edit.search {
-                    ensure!(
-                        std::env::var("BRAVE_SEARCH_API_KEY").is_ok(),
-                        "Set BRAVE_SEARCH_API_KEY and restart Oncilla."
-                    );
-                }
-                if self.edit.hosted {
-                    ensure!(
-                        std::env::var("ONCILLA_HOSTED_URL").is_ok()
-                            && std::env::var("ONCILLA_API_KEY").is_ok(),
-                        "Set ONCILLA_HOSTED_URL and ONCILLA_API_KEY first."
-                    );
-                }
-                let saved = self.db.save(&self.edit)?;
-                self.edit.id = saved;
-                self.reset_position();
-                self.peer = None;
-                let bots = self.db.bots()?;
-                let changed = p == Panel::Profile
-                    && (self.bot().hosted != self.edit.hosted
-                        || self.bot().search != self.edit.search);
-                if changed {
-                    self.stash_draft(cx);
-                }
-                self.bots = bots;
-                if changed {
-                    self.restore_draft(w, cx);
-                }
-                self.db
-                    .publish(saved)
-                    .map_err(|e| anyhow::anyhow!("Profile saved locally. Sharing failed · {e}"))?;
-            }
             Panel::Memory => {
                 let text = value(0);
                 ensure!(
@@ -210,7 +187,9 @@ impl Oncilla {
     }
     fn panel_content(&self, p: Panel, cx: &mut Context<Self>) -> Div {
         match p {
-            Panel::Profile | Panel::Create => self.profile_panel(p, cx),
+            Panel::Profile | Panel::Create => self.profile_panel(cx),
+            Panel::Model => self.model_panel(cx),
+            Panel::Web => self.web_panel(cx),
             Panel::Appearance => self.appearance_panel(cx),
             Panel::Activity => self.activity_panel(cx),
             Panel::Computer | Panel::Apps => self.tool_panel(p, cx),
@@ -227,134 +206,26 @@ impl Oncilla {
             .bg(rgb(palette().tile))
             .text_color(rgb(palette().accent))
             .child(label)
-            .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, w, cx) {
-                Ok(()) => match p {
-                    Panel::Create => {
-                        if let Some(ix) = s.bots.iter().position(|b| b.id == s.edit.id) {
-                            s.home(ix, w, cx);
-                        }
-                    }
-                    Panel::Schedule => s.show(Panel::Activity, w, cx),
-                    Panel::Memory => s.show(Panel::Memory, w, cx),
-                    _ => {
-                        s.panel = None;
-                        s.alert = None;
-                        cx.notify();
-                    }
-                },
-                Err(e) => {
-                    if matches!(p, Panel::Profile | Panel::Create) {
-                        s.form_error = Some(e.to_string());
+            .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, cx) {
+                Ok(()) => s.show(
+                    if p == Panel::Schedule {
+                        Panel::Activity
                     } else {
-                        s.alert = Some(e.to_string());
-                    }
+                        p
+                    },
+                    w,
+                    cx,
+                ),
+                Err(e) => {
+                    s.alert = Some(e.to_string());
                     cx.notify()
                 }
             }))
-    }
-    fn profile_panel(&self, p: Panel, cx: &mut Context<Self>) -> Div {
-        let hosted_note = hint(
-            "Sends new messages, hosted history and notes, system prompt and rules to the hosted provider.",
-        );
-        let search_note =
-            hint("Shares the first 32 words of each prompt with Brave, including tasks.");
-        col()
-            .gap_2()
-            .child(section("Identity"))
-            .child(self.picture_controls(cx))
-            .child(Input::new(&self.fields[0]))
-            .child(section("Model"))
-            .child(Input::new(&self.fields[1]))
-            .child(
-                setting("Hosted provider", self.edit.hosted).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.edit.hosted = !s.edit.hosted;
-                        cx.notify()
-                    },
-                )),
-            )
-            .when(self.edit.hosted, |d| d.child(hosted_note))
-            .child(
-                setting("Brave Search", self.edit.search).on_click(cx.listener(|s, _, _, cx| {
-                    s.edit.search = !s.edit.search;
-                    cx.notify()
-                })),
-            )
-            .when(self.edit.search, |d| d.child(search_note))
-            .child(section("System prompt"))
-            .child(Textarea::new(&self.prompt).h(px(88.)))
-            .child(section("Rules"))
-            .child(Input::new(&self.fields[2]))
-            .when_some(self.form_error.clone(), |d, msg| {
-                d.child(
-                    div()
-                        .text_color(rgb(0xffadab))
-                        .text_size(px(13.))
-                        .child(msg),
-                )
-            })
-            .child(Self::save_button(
-                p,
-                if p == Panel::Create {
-                    "Create bot"
-                } else {
-                    "Save changes"
-                },
-                cx,
-            ))
-            .when(p == Panel::Profile, |d| {
-                d.child(div().h(px(1.)).bg(rgb(palette().line)))
-                    .child(Self::link(Panel::Memory, I::Brain, cx))
-                    .child(Self::link(Panel::Privacy, I::MessagesSquare, cx))
-                    .child(Self::link(Panel::Appearance, I::SlidersHorizontal, cx))
-            })
-    }
-    fn appearance_panel(&self, cx: &mut Context<Self>) -> Div {
-        col()
-            .gap_2()
-            .child(section("Layout"))
-            .children(
-                [
-                    ("Compact spacing", self.compact),
-                    ("Wide conversation", self.wide),
-                    ("Show timestamps", self.times),
-                    ("Show sidebar", self.sidebar),
-                    ("Animate replies", self.motion),
-                    ("Dev mode", self.dev),
-                ]
-                .into_iter()
-                .map(|(key, on)| {
-                    setting(key, on).on_click(cx.listener(move |s, _, w, cx| {
-                        match key {
-                            "Compact spacing" => s.compact = !on,
-                            "Wide conversation" => s.wide = !on,
-                            "Show timestamps" => s.times = !on,
-                            "Animate replies" => s.motion = !on,
-                            "Dev mode" => {
-                                s.dev = !on;
-                                s.metrics.clear();
-                            }
-                            _ => {
-                                s.sidebar = !on;
-                                if s.sidebar && w.viewport_size().width < px(980.) {
-                                    s.panel = None;
-                                }
-                            }
-                        }
-                        if let Err(e) = s.db.set_pref(key, u32::from(!on)) {
-                            s.alert = Some(e.to_string())
-                        }
-                        cx.notify()
-                    }))
-                }),
-            )
-            .child(Self::link(Panel::Profile, I::Settings2, cx))
     }
     fn activity_panel(&self, cx: &mut Context<Self>) -> Div {
         let id = self.bot().id;
         col()
             .gap_2()
-            .child(Self::link(Panel::Profile, I::Settings2, cx))
             .child(Self::link(Panel::Delegate, I::MessagesSquare, cx))
             .when(id == 1, |d| {
                 d.child(Self::link(Panel::Computer, I::Monitor, cx))

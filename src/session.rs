@@ -115,6 +115,7 @@ impl Oncilla {
         self.menu = false;
         self.alert = None;
         self.panel = None;
+        self.editor = None;
         self.restore_draft(w, cx);
         self.refresh(cx);
         self.scroll.scroll_to_bottom();
@@ -190,7 +191,7 @@ impl Oncilla {
     }
     pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self.draft.read(cx).value();
-        if self.decoding || self.locating {
+        if self.editor.is_some() || self.decoding || self.locating {
             return;
         }
         let text = if text.trim().is_empty() && self.attachment.is_some() {

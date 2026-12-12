@@ -58,6 +58,17 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .rounded_lg()
         .hover(|s| s.bg(rgb(palette().line)))
 }
+fn primary_button(id: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(36.))
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(palette().accent))
+        .text_color(rgb(palette().side))
+        .hover(|d| d.bg(rgb(palette().text)))
+}
 fn section(label: &'static str) -> Div {
     div()
         .text_color(rgb(palette().soft))
@@ -161,7 +172,7 @@ struct Oncilla {
     draft: Entity<TextareaState>,
     drafts: std::collections::VecDeque<session::Draft>,
     bot_scroll: ScrollHandle,
-    form_error: Option<String>,
+    editor: Option<panels::Editor>,
 }
 impl Oncilla {
     fn new(db: Store, bots: Vec<Bot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -225,7 +236,7 @@ impl Oncilla {
             draft,
             drafts: Default::default(),
             bot_scroll: ScrollHandle::new(),
-            form_error: None,
+            editor: None,
         };
         app.start(window, cx);
         app.reload(cx);
@@ -323,7 +334,10 @@ impl Oncilla {
                     .overflow_y_scroll()
                     .gap_1()
                     .children(self.bots.iter().enumerate().map(|(ix, bot)| {
-                        row().id(("bot", ix)).px_3().cursor_pointer()
+                        row()
+                            .id(("bot", ix))
+                            .px_3()
+                            .cursor_pointer()
                             .h(px(44.))
                             .flex_shrink_0()
                             .justify_start()
@@ -343,34 +357,24 @@ impl Oncilla {
                     })),
             )
             .child(
-                button("plugins")
-                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Extensions, w, cx)))
-                    .justify_start()
-                    .gap_3()
-                    .h(px(44.))
+                row()
                     .flex_shrink_0()
+                    .justify_center()
+                    .gap_1()
+                    .text_color(rgb(palette().soft))
                     .child(
-                        row()
-                            .size(px(26.))
-                            .justify_center()
-                            .child(icon(I::Blocks, 18.)),
+                        button("settings")
+                            .px_3()
+                            .child("Settings")
+                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx))),
                     )
-                    .child("Extensions"),
-            )
-            .child(
-                button("settings")
-                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx)))
-                    .justify_start()
-                    .gap_3()
-                    .h(px(44.))
-                    .flex_shrink_0()
+                    .child(div().w(px(1.)).h(px(14.)).bg(rgb(palette().line)))
                     .child(
-                        row()
-                            .size(px(26.))
-                            .justify_center()
-                            .child(icon(I::Settings2, 18.)),
-                    )
-                    .child("Settings"),
+                        button("plugins")
+                            .px_3()
+                            .child("Extensions")
+                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Extensions, w, cx))),
+                    ),
             )
     }
     fn window_controls() -> Div {
@@ -390,7 +394,12 @@ impl Oncilla {
                     .on_click(|_, w, _| w.zoom_window()),
             )
             .child(
-                row().id("quit").h(px(36.)).rounded_lg().justify_center().cursor_pointer()
+                row()
+                    .id("quit")
+                    .h(px(36.))
+                    .rounded_lg()
+                    .justify_center()
+                    .cursor_pointer()
                     .px_0()
                     .w(px(36.))
                     .hover(|s| s.bg(rgb(0xba3948)).text_color(rgb(0xffffff)))
@@ -419,7 +428,7 @@ impl Oncilla {
                     }),
             )
             .child(row().flex_1().when(
-                !self.sidebar || (self.panel.is_some() && width < px(980.)),
+                !self.sidebar || (self.panel.is_some_and(|p| !p.settings()) && width < px(980.)),
                 |d| {
                     d.child(
                         button("expand")
@@ -570,14 +579,9 @@ impl Oncilla {
                             })),
                     )
                     .child(
-                        button("send")
+                        primary_button("send")
                             .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))
-                            .rounded_full()
                             .size(px(36.))
-                            .px_0()
-                            .bg(rgb(palette().accent))
-                            .active(|s| s.bg(rgb(palette().text)))
-                            .text_color(rgb(palette().bg))
                             .child(icon(I::ArrowUp, 20.)),
                     ),
             )
@@ -943,6 +947,8 @@ impl Render for Oncilla {
         }
         let controls = matches!(window.window_decorations(), Decorations::Client { .. })
             && !window.is_fullscreen();
+        let dialog = self.panel.filter(|p| p.settings());
+        let side = self.panel.filter(|p| !p.settings());
         let workspace = row()
             .relative()
             .size_full()
@@ -959,7 +965,7 @@ impl Render for Oncilla {
                 }))
             })
             .when(
-                self.sidebar && (self.panel.is_none() || window.viewport_size().width >= px(980.)),
+                self.sidebar && (side.is_none() || window.viewport_size().width >= px(980.)),
                 |d| d.child(self.nav(cx)),
             )
             .child(
@@ -969,12 +975,13 @@ impl Render for Oncilla {
                     .h_full()
                     .child(self.header(
                         window.viewport_size().width,
-                        controls && self.panel.is_none(),
+                        controls && side.is_none(),
                         cx,
                     ))
                     .child(self.chat(window, cx).min_h_0()),
             )
-            .when_some(self.panel, |d, p| d.child(self.panel_view(p, controls, cx)));
+            .when_some(side, |d, p| d.child(self.panel_view(p, controls, cx)))
+            .when_some(dialog, |d, p| d.child(self.settings_view(p, window, cx)));
         div().size_full().bg(rgb(palette().bg)).child(
             component::window_border()
                 .shadow_size(px(0.))
