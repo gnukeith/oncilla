@@ -21,7 +21,7 @@ cairo-rs = { version = "0.22", features = ["pdf","png"] }
 pangocairo = "0.22"
 markdown = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "net"] }
 rquickjs = "0.15"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

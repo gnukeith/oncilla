@@ -4,6 +4,7 @@ mod computer;
 mod display;
 mod engine;
 mod export;
+mod frame;
 mod math;
 mod mcp;
 mod panels;

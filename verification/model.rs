@@ -73,3 +73,40 @@ fn new_permit_has_no_authority() {
     assert!(state == Permit::Pending);
     assert!(!state.claim());
 }
+
+#[path = "../src/frame.rs"]
+mod frame;
+
+#[kani::proof]
+fn raw_display_region() {
+    let word = || usize::from(kani::any::<u16>());
+    let (width, height) = (word(), word());
+    let Some(screen) = frame::Size::new(width, height) else {
+        assert!(width == 0 || height == 0 || width > 4096 || height > 2160);
+        return;
+    };
+    assert_eq!(screen.bytes(), width * 4 * height);
+    assert!(screen.bytes() > 0 && screen.bytes() <= 4096 * 2160 * 4);
+    let rect = [word(), word(), word(), word()];
+    let [x, y, w, h] = rect;
+    let old = kani::any::<usize>();
+    let mut budget = old;
+    let region = screen.region(rect, &mut budget);
+    assert_eq!(
+        region.is_some(),
+        w > 0 && h > 0 && x + w <= width && y + h <= height && w * h <= old
+    );
+    let Some(region) = region else {
+        assert_eq!(budget, old);
+        return;
+    };
+    assert_eq!(budget + w * h, old);
+    assert_eq!(screen.stride, width * 4);
+    assert_eq!(region.first, y);
+    assert_eq!(region.rows, h);
+    assert!(region.first + region.rows <= height);
+    assert_eq!(region.bytes.start, x * 4);
+    assert_eq!(region.bytes.end - region.bytes.start, w * 4);
+    assert!(region.bytes.start < region.bytes.end);
+    assert!(region.bytes.end <= screen.stride);
+}

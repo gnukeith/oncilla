@@ -1,6 +1,6 @@
 //! Minimal RFB 3.8 for QEMU's private Unix socket. No network listener, clipboard or file transfer.
 use super::*;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use async_channel::{Receiver, Sender};
 use std::{
     io::{ErrorKind, Read, Write},
@@ -41,6 +41,11 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
         "Use a private, owner-only VNC socket."
     );
     let mut io = UnixStream::connect(path)?;
+    // Verify the connected endpoint too, in case the path changed after stat.
+    ensure!(
+        rustix::net::sockopt::socket_peercred(&io)?.uid == rustix::process::geteuid(),
+        "Unexpected display owner"
+    );
     let timeout = Some(Duration::from_secs(4));
     io.set_read_timeout(timeout)?;
     io.set_write_timeout(timeout)?;
@@ -57,15 +62,12 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
     let header = read::<20>(&mut io)?;
     skip(&mut io)?;
     let (width, height) = (word(&header), word(&header[2..]));
-    ensure!(
-        width > 0 && height > 0 && width <= 4096 && height <= 2160,
-        "Unsupported desktop size"
-    );
+    let screen = frame::Size::new(width, height).context("Unsupported desktop size")?;
     io.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
     ])?;
     io.write_all(&[2, 0, 0, 1, 0, 0, 0, 0])?;
-    let mut pixels = vec![0; width * height * 4];
+    let mut pixels = vec![0; screen.bytes()];
     let mut request = [3, 0, 0, 0, 0, 0, header[0], header[1], header[2], header[3]];
     io.write_all(&request)?;
     request[1] = 1;
@@ -86,18 +88,20 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
             0 => {
                 let count = word(&read::<3>(&mut io)?[1..]);
                 ensure!(count <= 8192, "Too many display regions");
-                let mut budget = width * height * 2;
+                let mut budget = screen.bytes() / 2;
                 for _ in 0..count {
                     let r = read::<12>(&mut io)?;
-                    let (x, y, w, h) = (word(&r), word(&r[2..]), word(&r[4..]), word(&r[6..]));
-                    ensure!(
-                        r[8..] == [0; 4] && x + w <= width && y + h <= height && w * h <= budget,
-                        "Invalid display region"
-                    );
-                    budget -= w * h;
-                    for row in y..y + h {
-                        let pos = (row * width + x) * 4;
-                        let line = &mut pixels[pos..pos + w * 4];
+                    ensure!(r[8..] == [0; 4], "Unexpected display encoding");
+                    let rect = [word(&r), word(&r[2..]), word(&r[4..]), word(&r[6..])];
+                    let region = screen
+                        .region(rect, &mut budget)
+                        .context("Invalid display region")?;
+                    for row in pixels
+                        .chunks_exact_mut(screen.stride)
+                        .skip(region.first)
+                        .take(region.rows)
+                    {
+                        let line = &mut row[region.bytes.clone()];
                         io.read_exact(line)?;
                         for pixel in line.as_chunks_mut::<4>().0 {
                             pixel[3] = 255
@@ -401,5 +405,50 @@ impl Screen {
                     ),
             )
             .child(row().flex_1().justify_center().child(surface))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{connect, read};
+    use std::{
+        io::Write,
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+    };
+
+    #[test]
+    fn private_display_accepts_a_frame_then_rejects_an_invalid_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screen.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (_events, rx) = async_channel::bounded(1);
+        let (tx, frames) = async_channel::bounded(1);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(connect(path.clone(), rx.clone(), &tx).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.write_all(b"RFB 003.008\n").unwrap();
+            assert_eq!(&read::<12>(&mut peer).unwrap(), b"RFB 003.008\n");
+            peer.write_all(&[1, 1]).unwrap();
+            assert_eq!(read::<1>(&mut peer).unwrap(), [1]);
+            peer.write_all(&[0; 4]).unwrap();
+            assert_eq!(read::<1>(&mut peer).unwrap(), [1]);
+            let mut init = [0; 24];
+            init[..4].copy_from_slice(&[0, 2, 0, 2]);
+            peer.write_all(&init).unwrap();
+            read::<38>(&mut peer).unwrap();
+            // Last pixel of a 2x2 display, then a rectangle beyond the right edge.
+            let mut update = [0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0];
+            peer.write_all(&update).unwrap();
+            peer.write_all(&[12, 34, 56, 0]).unwrap();
+            read::<10>(&mut peer).unwrap();
+            update[9] = 2;
+            peer.write_all(&update).unwrap();
+        });
+        let error = connect(path, rx, &tx).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.to_string(), "Invalid display region");
+        assert!(frames.try_recv().unwrap().is_ok());
     }
 }
