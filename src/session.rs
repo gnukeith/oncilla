@@ -170,12 +170,7 @@ impl Oncilla {
             dev: self.dev,
             bot,
             mode,
-            history: self
-                .db
-                .recent(id, Some(thread), "chat")?
-                .into_iter()
-                .filter(|e| matches!(e.kind.as_str(), "user" | "assistant"))
-                .collect(),
+            history: self.db.recent(id, Some(thread), "context")?,
             memory: self.db.recent(id, None, "memory")?,
             skill: if scheduled {
                 None

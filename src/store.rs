@@ -238,6 +238,10 @@ impl Store {
             "chat" => {
                 "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
             }
+            // A burst of receipts must neither enter nor evict the model's conversation.
+            "context" => {
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant') ORDER BY id DESC LIMIT 20"
+            }
             "history" => {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
             }
@@ -265,7 +269,7 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        if kind == "chat" {
+        if matches!(kind, "chat" | "context") {
             entries.reverse();
         }
         Ok(entries)
@@ -391,6 +395,31 @@ mod tests {
         assert!(db.recent(2, Some(thread), "chat")?.is_empty());
         db.clear(2, 0)?;
         assert!(db.recent(1, None, "activity")?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn receipts_preserve_the_receivers_conversation() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let sender = db.send(1, None, "private question")?;
+        let recipient = db.send(2, None, "our topic")?;
+        db.append(2, Some(recipient), "assistant", "our answer")?;
+        for _ in 0..60 {
+            db.dm(1, sender, 2, "handoff", "2")?;
+            db.dm(1, sender, 2, "dm", "private reply")?;
+        }
+        let inbox = db.recent(2, Some(recipient), "chat")?;
+        assert_eq!(inbox.len(), 60);
+        assert!(
+            inbox
+                .iter()
+                .all(|e| e.kind == "received" && e.body.as_ref() == "1")
+        );
+        db.send(2, Some(recipient), "continue")?;
+        let context = db.recent(2, Some(recipient), "context")?;
+        assert_eq!(
+            context.iter().map(|e| e.body.as_ref()).collect::<Vec<_>>(),
+            ["our topic", "our answer", "continue"]
+        );
         Ok(())
     }
     #[test]
