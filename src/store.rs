@@ -313,20 +313,33 @@ impl Store {
     // Bind both reads to the turn snapshot. Unknown legacy provenance cannot
     // authorize transmission. These rows remain visible and erasable in the UI.
     pub fn context(&self, bot: &Bot, chat: i64) -> Result<(Vec<Entry>, Vec<Entry>)> {
-        let history = self.entries(bot.id, Some(chat), "context", Some(bot.hosted))?;
-        let memory = self.entries(bot.id, None, "notes", Some(bot.hosted))?;
+        let history = self.entries(bot.id, Some(chat), "context", Some(bot.hosted.into()))?;
+        let memory = self.entries(bot.id, None, "notes", Some(bot.hosted.into()))?;
         Ok((history, memory))
+    }
+    pub fn page(
+        &self,
+        bot: i64,
+        chat: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<(Vec<Entry>, bool)> {
+        let mut page = self.entries(bot, chat, "chat", before)?;
+        let older = page.len() > 60;
+        if older {
+            page.remove(0);
+        }
+        Ok((page, older))
     }
     fn entries(
         &self,
         bot: i64,
         chat: Option<i64>,
         kind: &str,
-        hosted: Option<bool>,
+        filter: Option<i64>,
     ) -> Result<Vec<Entry>> {
         let sql = match kind {
             "chat" => {
-                "SELECT id,kind,body,at,(SELECT preview FROM attachments WHERE entry=id) FROM entries WHERE bot=?1 AND chat IS ?2 AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 60"
+                "SELECT id,kind,body,at,(SELECT preview FROM attachments WHERE entry=id) FROM entries WHERE bot=?1 AND chat IS ?2 AND id < COALESCE(?3,9223372036854775807) AND kind IN ('user','assistant','error','handoff','received') ORDER BY id DESC LIMIT 61"
             }
             // A burst of receipts must neither enter nor evict the model's conversation.
             "context" => {
@@ -351,7 +364,7 @@ impl Store {
             _ => anyhow::bail!("Unknown view"),
         };
         let mut query = self.0.prepare_cached(sql)?;
-        let bindings = params![bot, chat, hosted];
+        let bindings = params![bot, chat, filter];
         let args = &bindings[..query.parameter_count()];
         let mut entries: Vec<_> = query
             .query_map(args, |r| {
@@ -502,6 +515,22 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_pages_are_anchored_and_do_not_skip_messages() {
+        let mut db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let id = db.send(1, None, "first").unwrap();
+        for _ in 0..60 {
+            db.append(1, Some(id), "assistant", "message").unwrap();
+        }
+        let (latest, more) = db.page(1, Some(id), None).unwrap();
+        assert!(more);
+        assert_eq!(latest.len(), 60);
+        db.append(1, Some(id), "assistant", "new reply").unwrap();
+        let (older, more) = db.page(1, Some(id), Some(latest[0].id)).unwrap();
+        assert!(!more);
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].id, id);
+    }
     #[test]
     fn separate_system_prompts() -> Result<()> {
         let db = Store::init(Connection::open_in_memory()?)?;

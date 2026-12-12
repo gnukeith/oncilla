@@ -150,6 +150,8 @@ struct Oncilla {
     metrics: std::collections::BTreeMap<i64, String>,
     streaming: std::collections::HashMap<i64, String>,
     messages: Vec<store::Entry>,
+    pages: Vec<i64>,
+    older: bool,
     items: Vec<store::Entry>,
     tasks: Vec<store::Entry>,
     chat_id: Option<i64>,
@@ -199,6 +201,8 @@ impl Oncilla {
             fields: vec![],
             confirm: None,
             messages: vec![],
+            pages: vec![],
+            older: false,
             items: vec![],
             tasks: vec![],
             chat_id: None,
@@ -618,6 +622,21 @@ impl Oncilla {
                     .overflow_y_scroll()
                     .gap(px(if self.compact { 8. } else { 20. }))
                     .py_3()
+                    .when(self.older, |d| {
+                        d.child(
+                            button("older")
+                                .flex_shrink_0()
+                                .text_color(rgb(SOFT))
+                                .child("Older messages")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(first) = s.messages.first() {
+                                        s.pages.push(first.id);
+                                        s.refresh(cx);
+                                        s.scroll.scroll_to_bottom();
+                                    }
+                                })),
+                        )
+                    })
                     .children(self.messages.iter().map(|entry| {
                         if matches!(entry.kind.as_str(), "handoff" | "received") {
                             let target = entry.body.parse::<i64>().ok();
@@ -720,6 +739,8 @@ impl Oncilla {
                                             .text_size(px(15.))
                                             .child(if entry.kind == "assistant" {
                                                 self.rich(entry.id, entry.body.clone(), w, cx)
+                                            } else if user {
+                                                rich::user_message(entry.id, entry.body.clone())
                                             } else {
                                                 entry.body.clone().into_any_element()
                                             }),
@@ -737,8 +758,22 @@ impl Oncilla {
                                     ),
                             )
                     }))
+                    .when(!self.pages.is_empty(), |d| {
+                        d.child(
+                            button("newer")
+                                .flex_shrink_0()
+                                .text_color(rgb(MINT))
+                                .child("Newer messages")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.pages.pop();
+                                    s.refresh(cx);
+                                    s.scroll.scroll_to_top_of_item(0);
+                                })),
+                        )
+                    })
                     .when_some(
                         self.chat_id
+                            .filter(|_| self.pages.is_empty())
                             .and_then(|id| self.streaming.get(&id).map(|text| (id, text))),
                         |d, (id, text)| {
                             let body = if text.trim_start().is_empty() {

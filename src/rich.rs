@@ -9,6 +9,21 @@ use component::{
 };
 use std::time::Duration;
 
+pub(super) fn user_message(id: i64, text: SharedString) -> AnyElement {
+    div()
+        .id(("sent", id as usize))
+        .child(text.clone())
+        .context_menu(move |menu, _, _| {
+            let text = text.clone();
+            menu.item(
+                PopupMenuItem::new("Copy message").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                }),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn copy_button(
     id: impl Into<ElementId>,
     text: SharedString,

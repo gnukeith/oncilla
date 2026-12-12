@@ -92,6 +92,7 @@ impl Oncilla {
         self.tools.discard_review();
         self.remove_attachment();
         self.reset_position();
+        self.pages.clear();
         self.chat_id = id;
         self.mode = Mode::Chat;
         self.skill = None;
@@ -110,7 +111,10 @@ impl Oncilla {
             self.messages.clear();
             self.items.clear();
             self.tasks.clear();
-            self.messages = self.db.recent(bot, self.chat_id, "chat")?;
+            self.older = false;
+            (self.messages, self.older) =
+                self.db
+                    .page(bot, self.chat_id, self.pages.last().copied())?;
             if let Some(p) = self.panel {
                 self.items = match p.list() {
                     Some(kind) => self.db.recent(bot, None, kind)?,
@@ -225,6 +229,7 @@ impl Oncilla {
         };
         let peer = turn.peer.as_ref().map(|b| b.id);
         if !scheduled {
+            self.pages.clear();
             self.chat_id = Some(thread);
         }
         self.pending.insert(id);
