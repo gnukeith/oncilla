@@ -383,7 +383,7 @@ impl Oncilla {
                             .w(px(2.))
                             .flex_shrink_0()
                             .h(px(14.))
-                            .bg(rgba((palette().text<<8)|0x15)),
+                            .bg(rgba((palette().text << 8) | 0x15)),
                     )
                     .child(
                         button("plugins")
@@ -429,34 +429,40 @@ impl Oncilla {
     }
     fn header(&self, width: Pixels, controls: bool, cx: &mut Context<Self>) -> Div {
         let bot = &self.bots[self.active];
+        // Keep compositor gestures out of every control's hit box.
+        let drag_space = || {
+            fill()
+                .min_w_0()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, |event, w, _| {
+                    if event.click_count == 2 {
+                        w.zoom_window()
+                    } else {
+                        w.start_window_move()
+                    }
+                })
+        };
         row()
             .h(px(60.))
-            .relative()
             .flex_shrink_0()
             .px_3()
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(MouseButton::Left, |e, w, _| {
-                        if e.click_count == 2 {
-                            w.zoom_window()
-                        } else if e.position.y > px(5.) {
-                            w.start_window_move()
-                        }
-                    }),
-            )
-            .child(row().flex_1().when(
-                !self.sidebar || (self.panel.is_some_and(|p| !p.settings()) && width < px(980.)),
-                |d| {
-                    d.child(
-                        button("expand")
-                            .occlude()
-                            .child(icon(I::PanelLeft, 18.))
-                            .on_click(cx.listener(Self::toggle_sidebar)),
+                row()
+                    .flex_1()
+                    .h_full()
+                    .when(
+                        !self.sidebar
+                            || (self.panel.is_some_and(|p| !p.settings()) && width < px(980.)),
+                        |d| {
+                            d.child(
+                                button("expand")
+                                    .child(icon(I::PanelLeft, 18.))
+                                    .on_click(cx.listener(Self::toggle_sidebar)),
+                            )
+                        },
                     )
-                },
-            ))
+                    .child(drag_space()),
+            )
             .child(
                 button("activity")
                     .occlude()
@@ -514,7 +520,8 @@ impl Oncilla {
             .child(
                 row()
                     .flex_1()
-                    .justify_end()
+                    .h_full()
+                    .child(drag_space())
                     .when(controls, |d| d.child(Self::window_controls())),
             )
     }

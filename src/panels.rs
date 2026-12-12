@@ -481,7 +481,10 @@ impl Oncilla {
                     .child(
                         button("close")
                             .px_1()
-                            .child(icon(I::X, 18.))
+                            .tooltip(|w, cx| {
+                                component::tooltip::Tooltip::new("Close panel").build(w, cx)
+                            })
+                            .child(icon(I::PanelRightClose, 17.))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.tools.discard_review();
                                 s.panel = None;
