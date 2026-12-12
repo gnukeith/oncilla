@@ -71,6 +71,10 @@ fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
 }
 impl Oncilla {
     pub(super) fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Some(p) && matches!(p, Panel::Profile | Panel::Create) {
+            return;
+        }
+        self.form_error = None;
         if self.panel != Some(p) {
             self.tools.discard_review();
         }
@@ -224,7 +228,11 @@ impl Oncilla {
                     }
                 },
                 Err(e) => {
-                    s.alert = Some(e.to_string());
+                    if matches!(p, Panel::Profile | Panel::Create) {
+                        s.form_error = Some(e.to_string());
+                    } else {
+                        s.alert = Some(e.to_string());
+                    }
                     cx.notify()
                 }
             }))
@@ -262,6 +270,14 @@ impl Oncilla {
             .child(Textarea::new(&self.prompt).h(px(88.)))
             .child(section("Rules"))
             .child(Input::new(&self.fields[2]))
+            .when_some(self.form_error.clone(), |d, msg| {
+                d.child(
+                    div()
+                        .text_color(rgb(0xffadab))
+                        .text_size(px(13.))
+                        .child(msg),
+                )
+            })
             .child(Self::save_button(
                 p,
                 if p == Panel::Create {
@@ -293,7 +309,7 @@ impl Oncilla {
                 ]
                 .into_iter()
                 .map(|(key, on)| {
-                    setting(key, on).on_click(cx.listener(move |s, _, _, cx| {
+                    setting(key, on).on_click(cx.listener(move |s, _, w, cx| {
                         match key {
                             "Compact spacing" => s.compact = !on,
                             "Wide conversation" => s.wide = !on,
@@ -303,7 +319,12 @@ impl Oncilla {
                                 s.dev = !on;
                                 s.metrics.clear();
                             }
-                            _ => s.sidebar = !on,
+                            _ => {
+                                s.sidebar = !on;
+                                if s.sidebar && w.viewport_size().width < px(980.) {
+                                    s.panel = None;
+                                }
+                            }
                         }
                         if let Err(e) = s.db.set_pref(key, u32::from(!on)) {
                             s.alert = Some(e.to_string())

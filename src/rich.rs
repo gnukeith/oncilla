@@ -280,7 +280,10 @@ impl Oncilla {
         } else {
             Default::default()
         };
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::default()
+            .with_table(table)
             .with_dark(true)
             .with_foreground(rgb(TEXT).into())
             .with_muted_foreground(rgb(SOFT).into())

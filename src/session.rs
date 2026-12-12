@@ -82,6 +82,7 @@ impl Oncilla {
         match latest {
             Ok(id) => {
                 self.active = ix;
+                self.bot_scroll.scroll_to_item(ix);
                 self.open_chat(id, w, cx)
             }
             Err(e) => self.alert = Some(e.to_string()),

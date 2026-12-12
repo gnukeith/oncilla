@@ -158,11 +158,18 @@ struct Oncilla {
     pending: std::collections::HashSet<i64>,
     scroll: ScrollHandle,
     mode: Mode,
-    draft: Entity<InputState>,
+    draft: Entity<TextareaState>,
+    bot_scroll: ScrollHandle,
+    form_error: Option<String>,
 }
 impl Oncilla {
     fn new(db: Store, bots: Vec<Bot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft = cx.new(|cx| InputState::new(window, cx).placeholder("Message…"));
+        let draft = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 5)
+                .submit_on_enter(true)
+                .placeholder("Message…")
+        });
         let pref = |key, default| {
             db.pref(key)
                 .ok()
@@ -211,6 +218,8 @@ impl Oncilla {
 
             mode: Mode::Chat,
             draft,
+            bot_scroll: ScrollHandle::new(),
+            form_error: None,
         };
         app.start(window, cx);
         app.reload(cx);
@@ -236,8 +245,15 @@ impl Oncilla {
         })
         .detach();
     }
-    fn toggle_sidebar(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
+    fn toggle_sidebar(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_some() && w.viewport_size().width < px(980.) {
+            self.tools.discard_review();
+            self.panel = None;
+            self.sidebar = true;
+        } else {
+            self.sidebar = !self.sidebar;
+        }
+        self.bot_scroll.scroll_to_item(self.active);
         if let Err(e) = self.db.set_pref("Show sidebar", u32::from(self.sidebar)) {
             self.alert = Some(e.to_string())
         }
@@ -289,22 +305,30 @@ impl Oncilla {
                             .child(icon(I::Plus, 16.)),
                     ),
             )
-            .child(col().id("bots").overflow_y_scroll().gap_1().children(
-                self.bots.iter().enumerate().map(|(ix, bot)| {
-                    button(("bot", ix))
-                        .h(px(44.))
-                        .justify_start()
-                        .gap_3()
-                        .when(self.active == ix, |s| s.bg(rgb(0x25282a)))
-                        .child(bot.avatar(26.))
-                        .child(div().truncate().child(bot.name.clone()))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.home(ix, w, cx);
-                            cx.notify()
-                        }))
-                }),
-            ))
-            .child(fill())
+            .child(
+                col()
+                    .id("bots")
+                    .track_scroll(&self.bot_scroll)
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(self.bots.iter().enumerate().map(|(ix, bot)| {
+                        button(("bot", ix))
+                            .h(px(44.))
+                            .flex_shrink_0()
+                            .justify_start()
+                            .gap_3()
+                            .when(self.active == ix, |s| s.bg(rgb(0x25282a)))
+                            .child(bot.avatar(26.))
+                            .child(div().truncate().child(bot.name.clone()))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if ix != s.active {
+                                    s.home(ix, w, cx);
+                                }
+                            }))
+                    })),
+            )
             .child(div().mx_2().h(px(1.)).bg(rgb(LINE)).mb_2())
             .child(
                 button("plugins")
@@ -312,6 +336,7 @@ impl Oncilla {
                     .justify_start()
                     .gap_3()
                     .h(px(44.))
+                    .flex_shrink_0()
                     .child(
                         row()
                             .size(px(26.))
@@ -326,6 +351,7 @@ impl Oncilla {
                     .justify_start()
                     .gap_3()
                     .h(px(44.))
+                    .flex_shrink_0()
                     .child(
                         row()
                             .size(px(26.))
@@ -335,19 +361,22 @@ impl Oncilla {
                     .child("Settings"),
             )
     }
-    fn header(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn header(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let bot = &self.bots[self.active];
         row()
             .h(px(70.))
             .flex_shrink_0()
             .px_5()
-            .child(row().flex_1().when(!self.sidebar, |d| {
-                d.child(
-                    button("expand")
-                        .child(icon(I::PanelLeft, 18.))
-                        .on_click(cx.listener(Self::toggle_sidebar)),
-                )
-            }))
+            .child(row().flex_1().when(
+                !self.sidebar || (self.panel.is_some() && width < px(980.)),
+                |d| {
+                    d.child(
+                        button("expand")
+                            .child(icon(I::PanelLeft, 18.))
+                            .on_click(cx.listener(Self::toggle_sidebar)),
+                    )
+                },
+            ))
             .child(
                 button("activity")
                     .h(px(40.))
@@ -356,7 +385,11 @@ impl Oncilla {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .max_w(px(if narrow { 74. } else { 160. }))
+                            .max_w(px(if self.panel.is_some() && width < px(1060.) {
+                                74.
+                            } else {
+                                160.
+                            }))
                             .truncate()
                             .child(bot.name.clone()),
                     )
@@ -413,23 +446,26 @@ impl Oncilla {
                 d.child(self.preview(image, cx))
             })
             .child(
-                div().px_1().child(
-                    Input::new(&self.draft)
-                        .appearance(false)
-                        .bordered(false)
-                        .on_paste(move |item, _, cx| {
-                            let Some(img) = item.entries().iter().find(|e| {
-                                matches!(
-                                    e,
-                                    ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
-                                )
-                            }) else {
-                                return false;
-                            };
-                            let _ = owner.update(cx, |s, cx| s.attach(Some(img.clone()), cx));
-                            true
-                        }),
-                ),
+                div()
+                    .px_1()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menu))
+                    .child(
+                        Textarea::new(&self.draft)
+                            .appearance(false)
+                            .bordered(false)
+                            .on_paste(move |item, _, cx| {
+                                let Some(img) = item.entries().iter().find(|e| {
+                                    matches!(
+                                        e,
+                                        ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
+                                    )
+                                }) else {
+                                    return false;
+                                };
+                                let _ = owner.update(cx, |s, cx| s.attach(Some(img.clone()), cx));
+                                true
+                            }),
+                    ),
             )
             .child(
                 row()
@@ -480,6 +516,12 @@ impl Oncilla {
                             .child(icon(I::ArrowUp, 20.)),
                     ),
             )
+    }
+    fn dismiss_menu(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.menu {
+            self.menu = false;
+            cx.notify();
+        }
     }
     fn options(&self, cx: &mut Context<Self>) -> Div {
         let strip = row().justify_center().flex_wrap().gap_2();
@@ -567,6 +609,7 @@ impl Oncilla {
             .child(
                 col()
                     .id("messages")
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menu))
                     .track_scroll(&self.scroll)
                     .w_full()
                     .max_w(px(width))
@@ -797,6 +840,15 @@ impl Render for Oncilla {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.))
+            .when(self.menu, |d| {
+                d.capture_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        s.menu = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
             .when(
                 self.sidebar && (self.panel.is_none() || window.viewport_size().width >= px(980.)),
                 |d| d.child(self.nav(cx)),
@@ -806,10 +858,7 @@ impl Render for Oncilla {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(
-                        self.panel.is_some() && window.viewport_size().width < px(1060.),
-                        cx,
-                    ))
+                    .child(self.header(window.viewport_size().width, cx))
                     .child(self.chat(window, cx).min_h_0()),
             )
             .when_some(self.panel, |d, p| d.child(self.panel_view(p, cx)))
