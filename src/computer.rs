@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     env,
     io::{Read, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Arc,
 };
 
@@ -105,6 +105,13 @@ struct Dispatch {
 pub(super) struct Lease(Arc<std::sync::Mutex<Dispatch>>);
 
 impl Lease {
+    pub fn check_mcp(&self) -> Result<()> {
+        ensure!(
+            self.0.lock().unwrap().permit == Permit::Approved,
+            "No active tool approval."
+        );
+        Ok(())
+    }
     pub fn claim_mcp(&self) -> Result<()> {
         ensure!(
             self.0.lock().unwrap().permit.claim(),
@@ -119,24 +126,8 @@ fn guest(alias: &str, input: &str, lease: &Lease) -> Result<String> {
         engine::safe_name(alias) && Some(alias) != env::var("ONCILLA_VM_HOST").ok().as_deref(),
         "Provide a separate guest SSH alias."
     );
-    let mut cmd = Command::new("/usr/bin/timeout");
-    cmd.args([
-        "-k",
-        "2",
-        "30",
-        "/usr/bin/ssh",
-        "-tt",
-        "-oEscapeChar=none",
-        "-oControlMaster=no",
-        "-oControlPath=none",
-        "-oConnectTimeout=10",
-        "-oPermitLocalCommand=no",
-        "-oStrictHostKeyChecking=yes",
-        "-oBatchMode=yes",
-        "-oClearAllForwardings=yes",
-        "-oForwardAgent=no",
-        "-oForwardX11=no",
-    ]);
+    let mut cmd = engine::ssh("30");
+    cmd.args(["-tt", "-oEscapeChar=none"]);
     if let Some(path) = env::var_os("ONCILLA_GUEST_SSH_CONFIG") {
         ensure!(
             std::path::Path::new(&path).is_absolute(),
@@ -629,6 +620,7 @@ mod tests {
                 s.tools.discard_review();
                 s.tools.offer(proposal());
                 assert!(s.tools.review.is_none());
+                s.panel = None;
             });
         })
         .unwrap();
@@ -646,5 +638,56 @@ mod tests {
             assert!(validate_command(cmd).is_err())
         }
         assert!(validate_command("hostname && id").is_ok());
+    }
+
+    fn approved() -> super::Lease {
+        let lease = super::Lease::default();
+        assert!(lease.0.lock().unwrap().permit.approve(super::Review {
+            primary: true,
+            local: true,
+            manual: false,
+            same_request: true,
+            same_panel: true,
+            same_model: true,
+            busy: false,
+        }));
+        lease
+    }
+
+    #[test]
+    #[ignore = "runs hostname over SSH in the configured guest"]
+    fn guest_smoke() {
+        let alias = std::env::var("ONCILLA_VM_GUEST").unwrap();
+        let lease = approved();
+        let output = guest(&alias, "hostname", &lease).unwrap();
+        assert!(output.starts_with("Exit 0\n") && !output[7..].trim().is_empty());
+        assert!(guest(&alias, "hostname", &lease).is_err());
+    }
+
+    #[test]
+    fn mcp_requires_one_live_approval_per_call() {
+        use serde_json::json;
+        let script = r#"
+            read -r init || exit 1
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+            read -r notification || exit 1
+            read -r call || exit 1
+            test "$PWD" = / || exit 1
+            test -z "$ONCILLA_API_KEY$BRAVE_SEARCH_API_KEY" || exit 1
+            echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}'
+        "#;
+        let server: crate::mcp::Server = serde_json::from_value(json!({
+            "command": "/bin/sh", "args": ["-c", script]
+        }))
+        .unwrap();
+        let lease = approved();
+        assert_eq!(server.call("test", &json!({}), &lease).unwrap(), "ok");
+        assert!(server.call("test", &json!({}), &lease).is_err());
+        let mut tools = super::Tools {
+            lease: approved(),
+            ..Default::default()
+        };
+        tools.take_control();
+        assert!(server.call("test", &json!({}), &tools.lease).is_err());
     }
 }

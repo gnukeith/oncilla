@@ -26,16 +26,33 @@ pub fn servers() -> Result<BTreeMap<String, Server>> {
     let Some(path) = std::env::var_os("ONCILLA_MCP_CONFIG") else {
         return Ok(Default::default());
     };
+    read_servers(Path::new(&path))
+}
+
+fn read_servers(path: &Path) -> Result<BTreeMap<String, Server>> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
     ensure!(
-        Path::new(&path).is_absolute(),
+        path.is_absolute(),
         "Use an absolute MCP configuration path."
     );
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
     ensure!(
-        file.metadata()?.is_file() && file.metadata()?.len() <= 131072,
-        "Invalid MCP configuration file."
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.mode() & 0o077 == 0
+            && meta.uid() == rustix::process::geteuid().as_raw(),
+        "Choose a private MCP config owned by your account (mode 0600)."
     );
-    let cfg: Config = serde_json::from_reader(file.take(131073))?;
+    let mut bytes = Vec::new();
+    file.take(131073).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 131072, "MCP configuration exceeds 128 KiB.");
+    let cfg: Config = serde_json::from_slice(&bytes).context("Invalid MCP configuration.")?;
     for (name, server) in &cfg.servers {
         ensure!(
             valid_name(name) && Path::new(&server.command).is_absolute(),
@@ -110,6 +127,7 @@ impl Server {
             .arg(&self.command)
             .args(&self.args)
             .env_clear()
+            .current_dir("/")
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("HOME", std::env::var_os("HOME").unwrap_or_default())
             .envs(&self.env)
@@ -119,7 +137,14 @@ impl Server {
             .spawn()?;
         let output = BufReader::new(child.stdout.take().context("Missing MCP output")?);
         let mut client = Client(child, output);
-        let handshake=client.request(1,"initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"oncilla","version":env!("CARGO_PKG_VERSION")}}))?;
+        let handshake = client.request(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "oncilla", "version": env!("CARGO_PKG_VERSION")}
+            }),
+        )?;
         ensure!(
             matches!(
                 handshake["protocolVersion"].as_str(),
@@ -157,6 +182,7 @@ impl Server {
     }
     pub fn call(&self, name: &str, args: &Value, lease: &crate::computer::Lease) -> Result<String> {
         ensure!(valid_name(name) && args.is_object(), "Invalid MCP call");
+        lease.check_mcp()?;
         let mut client = self.connect()?;
         // Takeover during initialization must prevent the tool invocation.
         lease.claim_mcp()?;
@@ -193,6 +219,36 @@ pub struct Tool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_config_is_private_and_bounded() {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("servers.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers":{"Notes":{"command":"/usr/bin/test"}}}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::read_servers(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(super::read_servers(&path).unwrap().len(), 1);
+        let link = folder.path().join("link");
+        symlink(&path, &link).unwrap();
+        assert!(super::read_servers(&link).is_err());
+        fs::write(&path, r#"{"mcpServers":{"Notes":{"command":"relative"}}}"#).unwrap();
+        assert!(super::read_servers(&path).is_err());
+        fs::write(
+            &path,
+            format!(r#"{{"mcpServers":{{}}}}{}"#, " ".repeat(131072)),
+        )
+        .unwrap();
+        assert!(super::read_servers(&path).is_err());
+    }
+
     #[test]
     #[ignore = "starts trusted servers configured in ONCILLA_MCP_CONFIG"]
     fn discover_configured_servers() {

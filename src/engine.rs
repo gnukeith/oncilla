@@ -376,6 +376,37 @@ impl Turn {
     }
 }
 
+// Shared policy for both SSH paths. A user SSH config may contain SendEnv
+// wildcards or ProxyCommand helpers, so never pass the model/search credentials.
+pub(super) fn ssh(seconds: &str) -> Command {
+    let mut cmd = Command::new("/usr/bin/timeout");
+    cmd.env_clear()
+        .current_dir("/")
+        .env("PATH", "/usr/bin:/bin");
+    for key in ["HOME", "SSH_AUTH_SOCK"] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.args([
+        "-k",
+        "2",
+        seconds,
+        "/usr/bin/ssh",
+        "-oControlMaster=no",
+        "-oControlPath=none",
+        "-oPermitLocalCommand=no",
+        "-oConnectTimeout=10",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oSendEnv=-*",
+    ]);
+    cmd
+}
+
 pub fn inspect(_permit: crate::computer::Inspection) -> Result<String> {
     let host =
         env::var("ONCILLA_VM_HOST").context("Set ONCILLA_VM_HOST to your SSH host alias.")?;
@@ -385,23 +416,10 @@ pub fn inspect(_permit: crate::computer::Inspection) -> Result<String> {
         ensure!(safe_name(name), "Invalid SSH alias or domain name.");
     }
     use std::io::Read;
-    let mut child = Command::new("/usr/bin/timeout")
+    let mut child = ssh("15")
         .args([
-            "-k",
-            "2",
-            "15",
-            "/usr/bin/ssh",
             "-T",
             "-n",
-            "-oControlMaster=no",
-            "-oControlPath=none",
-            "-oPermitLocalCommand=no",
-            "-oConnectTimeout=10",
-            "-oBatchMode=yes",
-            "-oStrictHostKeyChecking=yes",
-            "-oClearAllForwardings=yes",
-            "-oForwardAgent=no",
-            "-oForwardX11=no",
             "--",
             &host,
             "virsh",
