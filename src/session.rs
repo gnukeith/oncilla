@@ -2,10 +2,14 @@ use super::*;
 use anyhow::{Result, ensure};
 use std::time::Duration;
 
+pub(super) static OFFSET: std::sync::LazyLock<time::UtcOffset> = std::sync::LazyLock::new(|| {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+});
+
 pub(super) fn stamp(at: i64) -> String {
     let dt =
         time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    let dt = dt.to_offset(time::UtcOffset::local_offset_at(dt).unwrap_or(time::UtcOffset::UTC));
+    let dt = dt.to_offset(*OFFSET);
     format!(
         "{} {}  ·  {:02}:{:02}",
         dt.day(),
@@ -46,20 +50,21 @@ impl Oncilla {
         .detach();
     }
     fn tick(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        if !self.pending.is_empty() {
+        if self.pending.len() >= 4 {
             return Ok(());
         }
-        if let Some((task, bot, text)) = self.db.next(store::now())? {
+        if let Some((task, bot)) = self.db.next(store::now(), &self.pending)? {
+            if !self.bots.iter().any(|b| b.id == bot) {
+                self.bots = self.db.bots()?;
+            }
             let profile = self
                 .bots
                 .iter()
                 .find(|b| b.id == bot)
                 .ok_or_else(|| anyhow::anyhow!("Unknown bot"))?
                 .clone();
-            if self.db.remove(bot, task)? {
-                self.db
-                    .append(bot, None, "event", "Scheduled task started")?;
-                self.launch(profile, None, &text, true, cx)?;
+            if let Some(chat) = self.db.claim(bot, task)? {
+                self.launch(profile, Some(chat), "", true, cx)?;
                 self.refresh(cx);
             }
         }
@@ -69,13 +74,15 @@ impl Oncilla {
         &self.bots[self.active]
     }
     pub(super) fn home(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.active = ix;
         let latest = self
             .db
-            .recent(self.bot().id, None, "history")
+            .recent(self.bots[ix].id, None, "history")
             .map(|v| v.first().map(|r| r.id));
         match latest {
-            Ok(id) => self.open_chat(id, w, cx),
+            Ok(id) => {
+                self.active = ix;
+                self.open_chat(id, w, cx)
+            }
             Err(e) => self.alert = Some(e.to_string()),
         }
     }
@@ -95,6 +102,9 @@ impl Oncilla {
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let bot = self.bot().id;
         let result = (|| -> Result<()> {
+            self.messages.clear();
+            self.items.clear();
+            self.tasks.clear();
             self.messages = self.db.recent(bot, self.chat_id, "chat")?;
             if let Some(p) = self.panel {
                 self.items = match p.list() {
@@ -151,7 +161,11 @@ impl Oncilla {
             mode != Mode::Research || bot.search,
             "Enable Brave Search in Settings for Deep research."
         );
-        let thread = self.db.send(id, chat, text)?;
+        let thread = if scheduled {
+            chat.ok_or_else(|| anyhow::anyhow!("Missing scheduled conversation"))?
+        } else {
+            self.db.send(id, chat, text)?
+        };
         let turn = engine::Turn {
             dev: self.dev,
             bot,
@@ -219,7 +233,10 @@ impl Oncilla {
                         if let Err(e) = stored {
                             s.alert = Some(e.to_string());
                         }
-                        if s.bot().id == id || Some(s.bot().id) == peer {
+                        if (s.bot().id == id || Some(s.bot().id) == peer)
+                            && (matches!(kind, "assistant" | "error" | "handoff")
+                                || s.panel == Some(Panel::Activity))
+                        {
                             s.refresh(cx);
                             if s.chat_id == Some(thread) {
                                 s.scroll.scroll_to_bottom();

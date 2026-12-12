@@ -22,8 +22,8 @@ pub struct Bot {
 pub struct Entry {
     pub id: i64,
     pub kind: String,
-    pub body: String,
-    pub at: i64,
+    pub body: gpui_kit::SharedString,
+    pub stamp: gpui_kit::SharedString,
 }
 pub struct Store(Connection);
 pub fn now() -> i64 {
@@ -249,8 +249,8 @@ impl Store {
                 Ok(Entry {
                     id: r.get(0)?,
                     kind: r.get(1)?,
-                    body: r.get(2)?,
-                    at: r.get(3)?,
+                    body: r.get::<_, String>(2)?.into(),
+                    stamp: crate::session::stamp(r.get(3)?).into(),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -270,15 +270,39 @@ impl Store {
         )?;
         Ok(())
     }
-    pub fn next(&self, at: i64) -> Result<Option<(i64, i64, String)>> {
+    pub fn next(
+        &self,
+        at: i64,
+        busy: &std::collections::HashSet<i64>,
+    ) -> Result<Option<(i64, i64)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT id,bot,body FROM entries WHERE due<=? ORDER BY due LIMIT 1",
-                [at],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                "SELECT id,bot FROM entries WHERE due<=?
+          AND bot NOT IN (SELECT value FROM json_each(?)) ORDER BY due LIMIT 1",
+                params![at, serde_json::to_string(busy)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+    }
+
+    // Keep the task until its prompt has been copied into durable chat history.
+    pub fn claim(&mut self, bot: i64, task: i64) -> Result<Option<i64>> {
+        let tx = self.0.transaction()?;
+        let thread = tx
+            .query_row(
+                "INSERT INTO entries(bot,kind,body)
+          SELECT bot,'user',body FROM entries WHERE id=? AND bot=? AND kind='task' RETURNING id",
+                [task, bot],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        if let Some(thread) = thread {
+            tx.execute("UPDATE entries SET chat=id WHERE id=?", [thread])?;
+            tx.execute("UPDATE entries SET kind='event',chat=?,due=NULL,at=unixepoch(),body='Scheduled task started' WHERE id=?",[thread,task])?;
+        }
+        tx.commit()?;
+        Ok(thread)
     }
     pub fn remove(&self, bot: i64, id: i64) -> Result<bool> {
         Ok(self.0.execute(
@@ -299,6 +323,21 @@ impl Store {
         Ok(())
     }
 }
+impl Bot {
+    pub fn system(&self) -> String {
+        let mut system = if self.prompt.trim().is_empty() {
+            format!("You are {}.", self.name)
+        } else {
+            self.prompt.clone()
+        };
+        if !self.rules.trim().is_empty() {
+            system.push_str("\n\nRules\n");
+            system.push_str(&self.rules);
+        }
+        system
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,7 +375,7 @@ mod tests {
         let inbox = db.recent(2, None, "chat")?;
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].kind, "received");
-        assert_eq!(inbox[0].body, "1");
+        assert_eq!(inbox[0].body.as_ref(), "1");
         assert_eq!(db.recent(2, None, "activity")?.len(), 1);
         assert!(db.recent(2, Some(thread), "chat")?.is_empty());
         db.clear(2, 0)?;
@@ -360,28 +399,19 @@ mod tests {
     }
     #[test]
     fn claim_once() -> Result<()> {
-        let db = Store::init(Connection::open_in_memory()?)?;
+        let mut db = Store::init(Connection::open_in_memory()?)?;
         db.schedule(2, "remind me", 2)?;
-        assert!(db.next(now())?.is_none());
-        let (id, bot, _) = db.next(now() + 130)?.unwrap();
-        assert!(!db.remove(1, id)?);
-        assert!(db.remove(bot, id)?);
-        assert!(!db.remove(bot, id)?);
+        let busy = Default::default();
+        assert!(db.next(now(), &busy)?.is_none());
+        assert!(db.next(now() + 130, &[2].into())?.is_none());
+        let (id, bot) = db.next(now() + 130, &busy)?.unwrap();
+        assert!(db.claim(1, id)?.is_none());
+        let chat = db.claim(bot, id)?.unwrap();
+        assert!(db.claim(bot, id)?.is_none());
+        assert_eq!(
+            db.recent(bot, Some(chat), "chat")?[0].body.as_ref(),
+            "remind me"
+        );
         Ok(())
-    }
-}
-
-impl Bot {
-    pub fn system(&self) -> String {
-        let mut system = if self.prompt.trim().is_empty() {
-            format!("You are {}.", self.name)
-        } else {
-            self.prompt.clone()
-        };
-        if !self.rules.trim().is_empty() {
-            system.push_str("\n\nRules\n");
-            system.push_str(&self.rules);
-        }
-        system
     }
 }

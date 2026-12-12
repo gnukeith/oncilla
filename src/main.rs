@@ -562,7 +562,7 @@ impl Oncilla {
                                                     div()
                                                         .text_size(px(11.))
                                                         .text_color(rgb(SOFT))
-                                                        .child(session::stamp(entry.at)),
+                                                        .child(entry.stamp.clone()),
                                                 )
                                             }),
                                     )
@@ -690,6 +690,7 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {}
     }
+    std::sync::LazyLock::force(&session::OFFSET);
     let db = Store::open()?;
     let bots = db.bots()?;
     gpui_kit::application()

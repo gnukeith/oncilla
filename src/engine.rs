@@ -39,12 +39,15 @@ fn local_endpoint(raw: &str) -> Result<Url> {
     Ok(url)
 }
 fn client() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(120)))
-        .build()
-        .into()
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into()
+    });
+    AGENT.clone()
 }
 
 fn complete(
@@ -160,6 +163,9 @@ fn search(agent: &ureq::Agent, text: &str, deep: bool) -> Result<(String, String
             .query("q", &query)
             .query("count", "5")
             .header("X-Subscription-Token", &key)
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
             .call()
             .context("Brave search failed. Check your API key and quota.")?;
         ensure!(response.status().is_success(), "Search request rejected.");
@@ -288,11 +294,15 @@ impl Turn {
             .filter(|e| matches!(e.kind.as_str(), "user" | "assistant"))
             .take(19)
             .take_while(|e| {
-                bytes += e.body.len();
+                bytes += e.body.len().min(12000);
                 bytes <= 48000
             })
             .collect();
-        messages.extend(tail.into_iter().rev().map(|e| message(&e.kind, &e.body)));
+        messages.extend(
+            tail.into_iter()
+                .rev()
+                .map(|e| message(&e.kind, &e.body[..e.body.floor_char_boundary(12000)])),
+        );
         messages.push(message("user", &format!("{text}{context}")));
         log("event", &format!("Generating · {}", self.bot.model));
         let mut reply = complete(&agent, &self.bot, messages, self.dev, |part| {
