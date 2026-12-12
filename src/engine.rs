@@ -315,11 +315,19 @@ pub fn inspect(primary: bool, requested: bool) -> Result<String> {
     for name in [&host, &domain] {
         ensure!(safe_name(name), "Invalid SSH alias or domain name.");
     }
-    let result = Command::new("/usr/bin/timeout")
+    use std::io::Read;
+    let mut child = Command::new("/usr/bin/timeout")
         .args([
+            "-k",
+            "2",
             "15",
             "/usr/bin/ssh",
             "-T",
+            "-n",
+            "-oControlMaster=no",
+            "-oControlPath=none",
+            "-oPermitLocalCommand=no",
+            "-oConnectTimeout=10",
             "-oBatchMode=yes",
             "-oStrictHostKeyChecking=yes",
             "-oClearAllForwardings=yes",
@@ -336,13 +344,36 @@ pub fn inspect(primary: bool, requested: bool) -> Result<String> {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()?;
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut state = String::new();
+    let read = child
+        .stdout
+        .take()
+        .context("Missing SSH output")?
+        .take(129)
+        .read_to_string(&mut state);
+    let result = child.wait()?;
+    read?;
+    let state = state.trim();
     ensure!(
-        result.status.success(),
+        result.success(),
         "Could not inspect the VM. Check SSH trust and libvirt permissions."
     );
-    let state = String::from_utf8(result.stdout)?;
-    ensure!(state.len() < 128, "Invalid VM status.");
+    ensure!(
+        matches!(
+            state,
+            "running"
+                | "idle"
+                | "paused"
+                | "in shutdown"
+                | "shut off"
+                | "crashed"
+                | "pmsuspended"
+                | "no state"
+        ),
+        "Unrecognized VM status."
+    );
     Ok(format!("{domain} · {}", state.trim()))
 }
 fn safe_name(s: &str) -> bool {

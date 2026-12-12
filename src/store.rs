@@ -1,8 +1,8 @@
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     env, fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::PathBuf,
 };
 
@@ -34,7 +34,8 @@ impl Store {
         let dir = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .unwrap_or(PathBuf::from(env::var("HOME")?).join(".local/share"))
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .ok_or_else(|| anyhow::anyhow!("Missing home directory"))?
             .join("oncilla");
         fs::DirBuilder::new()
             .recursive(true)
@@ -42,10 +43,29 @@ impl Store {
             .create(&dir)?;
         let meta = dir.symlink_metadata()?;
         ensure!(
-            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+            meta.is_dir()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.permissions().mode() & 0o077 == 0,
             "Oncilla needs a private data directory (mode 0700)"
         );
-        Self::init(Connection::open(dir.join("workspace.db"))?)
+        let path = dir.join("workspace.db");
+        use rustix::fs::{Mode, OFlags, open};
+        let fd = fs::File::from(open(
+            &path,
+            OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let meta = fd.metadata()?;
+        ensure!(
+            meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == rustix::process::geteuid().as_raw(),
+            "Unsafe workspace file"
+        );
+        fd.set_permissions(fs::Permissions::from_mode(0o600))?;
+        drop(fd);
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        Self::init(Connection::open_with_flags(path, flags)?)
     }
     fn init(db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_millis(100))?;
