@@ -47,7 +47,7 @@ pub fn normalize(input: &str) -> String {
         let trim = line.trim_start();
         let n = trim
             .chars()
-            .take_while(|&c| Some(c) == trim.chars().next() && matches!(c, '~' | '`'))
+            .take_while(|&c| trim.starts_with(c) && matches!(c, '~' | '`'))
             .count();
         if n >= 3 || fence.is_some() {
             if let Some((ch, len)) = fence {
@@ -101,7 +101,10 @@ pub fn normalize(input: &str) -> String {
                 {
                     let tail = after
                         .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.'));
-                    if tail.is_empty() || tail.starts_with(char::is_whitespace) {
+                    let paired = after.split_once('$').is_some_and(|(expr, rest)| {
+                        !expr.ends_with(char::is_whitespace) && !rest.starts_with('$')
+                    });
+                    if !paired && (tail.is_empty() || tail.starts_with(char::is_whitespace)) {
                         out.push('\\')
                     }
                 }
@@ -409,6 +412,7 @@ mod tests {
         );
         let code = "\x60\x60\x60rust\nlet s = \"$$\";\n\x60\x60\x60";
         assert_eq!(normalize(code), code);
+        assert_eq!(normalize("$2 + 2 = 4$"), "$2 + 2 = 4$");
         assert_eq!(normalize(r"\[x^2\]"), "$$\nx^2\n$$\n");
     }
 }

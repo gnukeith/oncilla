@@ -157,7 +157,6 @@ fn pdf(doc: &Node, file: std::fs::File) -> Result<()> {
     let ctx = cairo::Context::new(&surface)?;
     let mut y = 55.;
     let mut pages = 1;
-    let font = latex_rust::MathFont::stix_two_math().ok();
     for node in doc.children().into_iter().flatten() {
         let mut room = |h: f64| -> Result<f64> {
             if y + h > 800. {
@@ -171,10 +170,9 @@ fn pdf(doc: &Node, file: std::fs::File) -> Result<()> {
             Ok(top)
         };
         if let Node::Math(m) = node
-            && m.value.len() <= 2048
-            && let Some(font) = &font
-            && let Ok(bytes) = latex_rust::latex_to_png(
-                &m.value,
+            && let Some((font, tree)) = math::bounded_layout(&m.value, true)
+            && let Ok(bytes) = latex_rust::render_png(
+                &tree,
                 font,
                 &latex_rust::PngOptions {
                     display: true,
@@ -221,7 +219,7 @@ fn pdf(doc: &Node, file: std::fs::File) -> Result<()> {
             Node::List(l) => l
                 .children
                 .iter()
-                .map(|row| format!("• {}",row.to_string()))
+                .map(|row| format!("• {}", row.to_string()))
                 .collect::<Vec<_>>()
                 .join("\n"),
             _ => node.to_string(),

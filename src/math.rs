@@ -28,25 +28,37 @@ impl Formula {
             .flex_shrink_0()
     }
 }
-fn typeset(tex: SharedString, display: bool) -> Option<Formula> {
+// Reject extreme dimensions before either renderer allocates a surface.
+// The PDF rasterizer uses 24 pixels per em at its default resolution.
+pub(super) fn bounded_layout(
+    tex: &str,
+    display: bool,
+) -> Option<(&'static MathFont, latex_rust::MathBox)> {
     static FONT: OnceLock<Option<MathFont>> = OnceLock::new();
-    let font = FONT
-        .get_or_init(|| MathFont::stix_two_math().ok())
-        .as_ref()?;
     if tex.len() > 2048 || tex.is_empty() {
         return None;
     }
-    let ast = parse(&tex).ok()?;
-    let tree = layout(
-        &ast,
-        font,
-        if display {
-            MathStyle::Display
-        } else {
-            MathStyle::Text
-        },
-    )
-    .ok()?;
+    let font = FONT
+        .get_or_init(|| MathFont::stix_two_math().ok())
+        .as_ref()?;
+    let ast = parse(tex).ok()?;
+    let style = if display {
+        MathStyle::Display
+    } else {
+        MathStyle::Text
+    };
+    let tree = layout(&ast, font, style).ok()?;
+    let em = |d: &Dim| f32::from_bits(d.to_ieee32_bits());
+    let width = em(&tree.width);
+    let height = em(&(&tree.height + &tree.depth));
+    if !(0.0..=120.).contains(&width) || !(0.0..=36.).contains(&height) {
+        return None;
+    }
+    Some((font, tree))
+}
+
+fn typeset(tex: SharedString, display: bool) -> Option<Formula> {
+    let (font, tree) = bounded_layout(&tex, display)?;
     let mut opts = SvgOptions::new();
     opts.font_size_pt = Dim::from_i64(if display { 36 } else { 25 });
     opts.color = Color::rgb(239, 240, 242);
@@ -214,6 +226,7 @@ mod tests {
         ] {
             assert!(typeset(tex.into(), true).is_some());
         }
+        assert!(super::bounded_layout(&"W".repeat(500), true).is_none());
         assert!(typeset(r"\frac{x}{".into(), false).is_none());
         assert!(typeset(r"\input{file}".into(), true).is_none());
     }
