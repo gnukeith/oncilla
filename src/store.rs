@@ -1,0 +1,231 @@
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    env, fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::PathBuf,
+};
+
+#[derive(Clone, Debug)]
+pub struct Bot {
+    pub id: i64,
+    pub name: String,
+    pub model: String,
+    pub avatar: u32,
+    pub rules: String,
+    pub hosted: bool,
+}
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub id: i64,
+    pub kind: String,
+    pub body: String,
+    pub at: i64,
+}
+pub struct Store(Connection);
+pub fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+impl Store {
+    pub fn open() -> Result<Self> {
+        let dir = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or(PathBuf::from(env::var("HOME")?).join(".local/share"))
+            .join("oncilla");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let meta = dir.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+            "Oncilla needs a private data directory (mode 0700)"
+        );
+        Self::init(Connection::open(dir.join("workspace.db"))?)
+    }
+    fn init(db: Connection) -> Result<Self> {
+        db.busy_timeout(std::time::Duration::from_millis(100))?;
+        db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
+ BEGIN IMMEDIATE;
+ CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'qwen3:8b', avatar INTEGER NOT NULL, rules TEXT NOT NULL DEFAULT '', hosted INTEGER NOT NULL DEFAULT 0);
+ INSERT OR IGNORE INTO bots(id,name,avatar,rules) VALUES(1,'Oncilla',0,''),(2,'Researcher',1,'Distinguish evidence from inference. Cite only sources you have seen.'),(3,'Writer',2,'Write clear prose in the user’s voice.');
+ CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL REFERENCES bots(id), chat INTEGER, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL DEFAULT(unixepoch()), due INTEGER);
+ CREATE INDEX IF NOT EXISTS timeline ON entries(bot,chat,id);
+ CREATE INDEX IF NOT EXISTS by_kind ON entries(bot,kind,id);
+ CREATE INDEX IF NOT EXISTS due_tasks ON entries(due) WHERE due IS NOT NULL;
+ CREATE TABLE IF NOT EXISTS prefs(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+ COMMIT;")?;
+        Ok(Self(db))
+    }
+    pub fn pref(&self, key: &str) -> Result<Option<u32>> {
+        Ok(self
+            .0
+            .query_row("SELECT value FROM prefs WHERE name=?", [key], |r| r.get(0))
+            .optional()?)
+    }
+    pub fn set_pref(&self, key: &str, value: u32) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO prefs VALUES(?,?)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+    pub fn bots(&self) -> Result<Vec<Bot>> {
+        Ok(self
+            .0
+            .prepare("SELECT id,name,model,avatar,rules,hosted FROM bots ORDER BY id")?
+            .query_map([], |r| {
+                Ok(Bot {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    model: r.get(2)?,
+                    avatar: r.get(3)?,
+                    rules: r.get(4)?,
+                    hosted: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn save(&self, bot: &Bot) -> Result<i64> {
+        ensure!(
+            !bot.name.trim().is_empty()
+                && bot.name.chars().count() <= 32
+                && !bot.name.contains(char::is_control),
+            "Enter a bot name of 1–32 characters."
+        );
+        ensure!(
+            !bot.model.trim().is_empty()
+                && bot.model.len() <= 100
+                && !bot.model.contains(char::is_control),
+            "Enter a valid model ID."
+        );
+        ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
+        Ok(self.0.query_row("INSERT OR REPLACE INTO bots(id,name,model,avatar,rules,hosted) VALUES(NULLIF(?,0),?,?,?,?,?) RETURNING id",
+ params![bot.id,bot.name,bot.model,bot.avatar,bot.rules,bot.hosted],|r|r.get(0))?)
+    }
+    pub fn append(&self, bot: i64, chat: Option<i64>, kind: &str, text: &str) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO entries(bot,chat,kind,body) VALUES(?,?,?,?)",
+            params![bot, chat, kind, text],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+    pub fn send(&mut self, bot: i64, chat: Option<i64>, text: &str) -> Result<i64> {
+        ensure!(
+            !text.trim().is_empty() && text.len() <= 16384,
+            "Use a message between 1 byte and 16 KiB."
+        );
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO entries(bot,chat,kind,body) VALUES(?,?,'user',?)",
+            params![bot, chat, text],
+        )?;
+        let id = tx.last_insert_rowid();
+        if chat.is_none() {
+            tx.execute("UPDATE entries SET chat=id WHERE id=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(chat.unwrap_or(id))
+    }
+    pub fn recent(&self, bot: i64, chat: Option<i64>, kind: &str) -> Result<Vec<Entry>> {
+        let sql = match kind {
+            "chat" => {
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND kind IN ('user','assistant','error') ORDER BY id DESC LIMIT 60"
+            }
+            "history" => {
+                "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
+            }
+            "activity" => {
+                "SELECT id,kind,substr(body,1,2000),at FROM entries WHERE bot=?1 AND kind IN ('assistant','error','event','dm') ORDER BY id DESC LIMIT 50"
+            }
+            "tasks" => {
+                "SELECT id,kind,body,due FROM entries WHERE bot=?1 AND due IS NOT NULL ORDER BY due LIMIT 50"
+            }
+            "memory" => {
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' ORDER BY id DESC LIMIT 30"
+            }
+            _ => anyhow::bail!("Unknown view"),
+        };
+        let mut query = self.0.prepare_cached(sql)?;
+        let bindings = params![bot, chat];
+        let args = &bindings[..query.parameter_count()];
+        let mut entries: Vec<_> = query
+            .query_map(args, |r| {
+                Ok(Entry {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    body: r.get(2)?,
+                    at: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if kind == "chat" {
+            entries.reverse();
+        }
+        Ok(entries)
+    }
+    pub fn schedule(&self, bot: i64, body: &str, minutes: i64) -> Result<()> {
+        ensure!(
+            (1..=525600).contains(&minutes) && !body.trim().is_empty() && body.len() <= 4096,
+            "Enter a task and a delay of 1–525600 minutes."
+        );
+        self.0.execute(
+            "INSERT INTO entries(bot,kind,body,due) VALUES(?,'task',?,?)",
+            params![bot, body, now() + minutes * 60],
+        )?;
+        Ok(())
+    }
+    pub fn next(&self, at: i64) -> Result<Option<(i64, i64, String)>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT id,bot,body FROM entries WHERE due<=? ORDER BY due LIMIT 1",
+                [at],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+    pub fn remove(&self, bot: i64, id: i64) -> Result<bool> {
+        Ok(self.0.execute(
+            "DELETE FROM entries WHERE bot=? AND id=? AND kind IN ('task','memory')",
+            [bot, id],
+        )? == 1)
+    }
+    pub fn clear(&self, bot: i64, days: i64) -> Result<()> {
+        let cutoff = if days == 0 { 0 } else { now() - days * 86400 };
+        self.0
+            .execute("DELETE FROM entries WHERE bot=? AND at>=?", [bot, cutoff])?;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn isolation_and_erasure() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let chat = db.send(1, None, "old")?;
+        db.0.execute("UPDATE entries SET at=?", [now() - 200000])?;
+        db.append(1, Some(chat), "assistant", "recent")?;
+        db.append(2, None, "memory", "other")?;
+        assert!(db.recent(2, Some(chat), "chat")?.is_empty());
+        db.clear(1, 1)?;
+        assert_eq!(db.recent(1, Some(chat), "chat")?.len(), 1);
+        db.clear(1, 0)?;
+        assert!(db.recent(1, None, "history")?.is_empty());
+        assert_eq!(db.recent(2, None, "memory")?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn claim_once() -> Result<()> {
+        let db = Store::init(Connection::open_in_memory()?)?;
+        db.schedule(2, "remind me", 2)?;
+        assert!(db.next(now())?.is_none());
+        let (id, bot, _) = db.next(now() + 130)?.unwrap();
+        assert!(!db.remove(1, id)?);
+        assert!(db.remove(bot, id)?);
+        assert!(!db.remove(bot, id)?);
+        Ok(())
+    }
+}
