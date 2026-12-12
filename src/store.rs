@@ -28,7 +28,7 @@ pub struct Entry {
     pub preview: Option<crate::photo::Photo>,
     pub stamp: gpui_kit::SharedString,
 }
-pub struct Store(Connection);
+pub struct Store(Connection, Option<fs::File>);
 pub fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
@@ -52,6 +52,9 @@ impl Store {
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .ok_or_else(|| anyhow::anyhow!("Missing home directory"))?
             .join("oncilla");
+        Self::open_in(dir)
+    }
+    fn open_in(dir: PathBuf) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -78,9 +81,15 @@ impl Store {
             "Unsafe workspace file"
         );
         fd.set_permissions(fs::Permissions::from_mode(0o600))?;
-        drop(fd);
+        // Hold the lock until SQLite closes. Permissions, pending turns and deletion
+        // checks assume one live instance owns this workspace.
+        fd.try_lock().map_err(|e| {
+            anyhow::anyhow!("Cannot lock workspace. Close any other Oncilla window using it. {e}")
+        })?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        Self::init(Connection::open_with_flags(path, flags)?)
+        let mut store = Self::init(Connection::open_with_flags(path, flags)?)?;
+        store.1 = Some(fd);
+        Ok(store)
     }
     pub(super) fn init(db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_millis(100))?;
@@ -135,7 +144,7 @@ impl Store {
          CREATE INDEX IF NOT EXISTS inbox ON entries(peer,id) WHERE peer IS NOT NULL;
          COMMIT;",
         )?;
-        Ok(Self(db))
+        Ok(Self(db, None))
     }
     pub fn pref(&self, key: &str) -> Result<Option<u32>> {
         Ok(self
@@ -518,6 +527,17 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_lock_is_exclusive_and_released_on_close() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("workspace");
+        let owner = Store::open_in(path.clone())?;
+        assert!(Store::open_in(path.clone()).is_err());
+        assert!(Store::open_in(root.path().join("other")).is_ok());
+        drop(owner);
+        Store::open_in(path)?;
+        Ok(())
+    }
     #[test]
     fn chat_pages_are_anchored_and_do_not_skip_messages() {
         let mut db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
