@@ -29,13 +29,10 @@ pub fn servers() -> Result<BTreeMap<String, Server>> {
     read_servers(Path::new(&path))
 }
 
-fn read_servers(path: &Path) -> Result<BTreeMap<String, Server>> {
+pub(super) fn private_config(path: &Path) -> Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, open};
     use std::os::unix::fs::MetadataExt;
-    ensure!(
-        path.is_absolute(),
-        "Use an absolute MCP configuration path."
-    );
+    ensure!(path.is_absolute(), "Use an absolute configuration path.");
     let file = std::fs::File::from(open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
@@ -47,8 +44,12 @@ fn read_servers(path: &Path) -> Result<BTreeMap<String, Server>> {
             && meta.nlink() == 1
             && meta.mode() & 0o077 == 0
             && meta.uid() == rustix::process::geteuid().as_raw(),
-        "Choose a private MCP config owned by your account (mode 0600)."
+        "Choose a private config owned by your account (mode 0600)."
     );
+    Ok(file)
+}
+fn read_servers(path: &Path) -> Result<BTreeMap<String, Server>> {
+    let file = private_config(path)?;
     let mut bytes = Vec::new();
     file.take(131073).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 131072, "MCP configuration exceeds 128 KiB.");
@@ -98,6 +99,12 @@ impl Client {
             ensure!(reply["jsonrpc"] == "2.0", "Invalid MCP envelope");
             if reply.get("method").is_some() {
                 if let Some(request) = reply.get("id") {
+                    ensure!(
+                        request.is_i64()
+                            || request.is_u64()
+                            || request.as_str().is_some_and(|id| id.len() <= 128),
+                        "Invalid MCP request ID"
+                    );
                     let response = if reply["method"] == "ping" {
                         json!({"result":{}})
                     } else {

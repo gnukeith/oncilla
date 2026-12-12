@@ -406,6 +406,8 @@ pub(super) fn ssh(seconds: &str) -> Command {
         "-oConnectTimeout=10",
         "-oBatchMode=yes",
         "-oStrictHostKeyChecking=yes",
+        "-oUpdateHostKeys=no",
+        "-oIdentitiesOnly=yes",
         "-oClearAllForwardings=yes",
         "-oForwardAgent=no",
         "-oForwardX11=no",
@@ -509,6 +511,18 @@ mod tests {
             assert!(local_endpoint(raw).is_err())
         }
         assert!(local_endpoint("http://127.0.0.1:8080/v1/chat/completions").is_ok());
+    }
+    #[test]
+    fn ssh_uses_pinned_hosts_and_configured_identities() {
+        let cmd = ssh("30");
+        for flag in [
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-oIdentitiesOnly=yes",
+            "-oForwardAgent=no",
+        ] {
+            assert!(cmd.get_args().any(|arg| arg == flag));
+        }
     }
     #[test]
     fn vm_authority() {
