@@ -277,6 +277,7 @@ impl Oncilla {
                     ("Wide conversation", self.wide),
                     ("Show timestamps", self.times),
                     ("Show sidebar", self.sidebar),
+                    ("Animate replies", self.motion),
                     ("Dev mode", self.dev),
                 ]
                 .into_iter()
@@ -286,6 +287,7 @@ impl Oncilla {
                             "Compact spacing" => s.compact = !on,
                             "Wide conversation" => s.wide = !on,
                             "Show timestamps" => s.times = !on,
+                            "Animate replies" => s.motion = !on,
                             "Dev mode" => {
                                 s.dev = !on;
                                 s.metrics.clear();

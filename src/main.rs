@@ -2,10 +2,13 @@
 mod computer;
 mod display;
 mod engine;
+mod export;
+mod math;
 mod mcp;
 mod panels;
 mod photo;
 mod plugins;
+mod rich;
 mod session;
 mod stream;
 use panels::Panel;
@@ -132,6 +135,8 @@ struct Oncilla {
     wide: bool,
     times: bool,
     dev: bool,
+    formula: Option<math::Formula>,
+    motion: bool,
     metrics: std::collections::BTreeMap<i64, String>,
     streaming: std::collections::HashMap<i64, String>,
     messages: Vec<store::Entry>,
@@ -159,6 +164,8 @@ impl Oncilla {
             sidebar: pref("Show sidebar", true),
             compact: pref("Compact spacing", false),
             wide: pref("Wide conversation", false),
+            formula: None,
+            motion: pref("Animate replies", true),
             dev: pref("Dev mode", false),
             metrics: Default::default(),
             streaming: Default::default(),
@@ -491,7 +498,7 @@ impl Oncilla {
                 }),
         )
     }
-    fn chat(&self, cx: &mut Context<Self>) -> Div {
+    fn chat(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         // Follow new receipts, streamed text and sidebar reflow only while at the bottom.
         if self.scroll.max_offset().y + self.scroll.offset().y <= px(1.) {
             self.scroll.scroll_to_bottom();
@@ -555,7 +562,8 @@ impl Oncilla {
                             .when(!user, |d| d.child(bot.avatar(30.)))
                             .child(
                                 col()
-                                    .max_w(relative(0.84))
+                                    .when(user, |d| d.max_w(relative(0.84)))
+                                    .when(!user, |d| d.flex_1().min_w_0())
                                     .gap_1()
                                     .when(user, |d| d.items_end())
                                     .child(
@@ -586,7 +594,11 @@ impl Oncilla {
                                                 d.text_color(rgb(0xffadab))
                                             })
                                             .text_size(px(15.))
-                                            .child(entry.body.clone()),
+                                            .child(if entry.kind == "assistant" {
+                                                self.rich(entry.id, entry.body.clone(), w, cx)
+                                            } else {
+                                                entry.body.clone().into_any_element()
+                                            }),
                                     )
                                     .when_some(
                                         self.metrics.get(&entry.id).filter(|_| self.dev),
@@ -604,13 +616,14 @@ impl Oncilla {
                     .when_some(
                         self.chat_id.and_then(|id| self.streaming.get(&id)),
                         |d, text| {
-                            d.child(
-                                row()
-                                    .items_start()
-                                    .gap_3()
-                                    .child(bot.avatar(30.))
-                                    .child(div().flex_1().text_size(px(15.)).child(text.clone())),
-                            )
+                            d.child(row().items_start().gap_3().child(bot.avatar(30.)).child(
+                                div().flex_1().min_w_0().child(self.rich(
+                                    -self.chat_id.unwrap(),
+                                    text.clone().into(),
+                                    w,
+                                    cx,
+                                )),
+                            ))
                         },
                     ),
             )
@@ -659,6 +672,9 @@ impl Oncilla {
 }
 impl Render for Oncilla {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(f) = &self.formula {
+            return self.formula_view(f, cx);
+        }
         if self.panel != Some(Panel::Computer) || self.bot().id != 1 {
             if let Some(screen) = self.screen.take() {
                 screen.close(window);
@@ -681,7 +697,7 @@ impl Render for Oncilla {
                     .min_w_0()
                     .h_full()
                     .child(self.header(cx))
-                    .child(self.chat(cx).min_h_0()),
+                    .child(self.chat(window, cx).min_h_0()),
             )
             .when_some(self.panel, |d, p| d.child(self.panel_view(p, cx)))
     }

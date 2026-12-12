@@ -230,7 +230,7 @@ impl Turn {
         let mut sources = String::new();
         let mut context = String::new();
         if self.mode == Mode::Study {
-            system.push_str("\nTutor interactively. Check the learner’s level, give a hint or small worked example, then ask one question at a time. Wait for an answer before moving on.");
+            system.push_str("\nTutor interactively. Put optional hints in a standalone Markdown blockquote starting with > [!TIP] followed by a newline and the quoted hint.  Check the learner’s level, give a hint or small worked example, then ask one question at a time. Wait for an answer before moving on.");
         }
         let deep = self.mode == Mode::Research;
         if deep {
