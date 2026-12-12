@@ -244,7 +244,12 @@ impl Oncilla {
                 s.loading = false;
                 match result {
                     Ok(items) => s.suggestions = items,
-                    Err(e) => s.alert = Some(format!("Extension disabled · {e}")),
+                    Err(_) => {
+                        s.alert = Some(
+                            "Extension disabled. Check the plugin and sandbox configuration."
+                                .into(),
+                        )
+                    }
                 }
                 cx.notify()
             });
@@ -511,6 +516,16 @@ impl Oncilla {
                             })),
                     )
                     .child(fill())
+                    .when(self.bot().hosted || self.bot().search, |d| {
+                        d.child(
+                            section(match (self.bot().hosted, self.bot().search) {
+                                (true, true) => "Hosted · Brave",
+                                (true, false) => "Hosted",
+                                _ => "Local · Brave",
+                            })
+                            .flex_shrink_0(),
+                        )
+                    })
                     .child(
                         button("send")
                             .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))

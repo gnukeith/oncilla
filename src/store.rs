@@ -512,7 +512,7 @@ impl Store {
 impl Bot {
     pub fn system(&self) -> String {
         let mut system = if self.prompt.trim().is_empty() {
-            format!("You are {}.", self.name)
+            "You are a helpful assistant.".to_owned()
         } else {
             self.prompt.clone()
         };

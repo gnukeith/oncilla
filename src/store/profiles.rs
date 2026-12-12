@@ -104,6 +104,7 @@ mod tests {
         let a = Store::init(Connection::open_in_memory()?)?;
         let b = Store::init(Connection::open_in_memory()?)?;
         let mut profile = a.bots()?.remove(0);
+        let system = profile.system();
         profile.name = "Atlas".into();
         profile.prompt = "private".into();
         profile.rules = "notes".into();
@@ -120,6 +121,7 @@ mod tests {
         let bots = b.bots()?;
         assert_eq!(bots.len(), 4);
         assert_eq!(bots[0].name, "Atlas");
+        assert_eq!(bots[0].system(), system);
         assert_eq!(bots[3].name, "Scout");
         assert!(
             bots.iter()
