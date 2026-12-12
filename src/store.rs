@@ -1,4 +1,5 @@
 mod profiles;
+use crate::{Provider, providers};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -18,6 +19,10 @@ pub struct Bot {
     pub prompt: String,
     pub hosted: bool,
     pub search: bool,
+    pub endpoint: String,
+    pub provider: Provider,
+    pub model_key: Option<String>,
+    pub search_key: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -109,6 +114,10 @@ impl Store {
         for (field, definition) in [
             ("search", "INTEGER NOT NULL DEFAULT 0"),
             ("photo", "BLOB"),
+            ("endpoint", "TEXT NOT NULL DEFAULT ''"),
+            ("provider", "INTEGER NOT NULL DEFAULT 0"),
+            ("model_key", "TEXT"),
+            ("search_key", "TEXT"),
             ("identity", "TEXT"),
             ("prompt", "TEXT NOT NULL DEFAULT ''"),
         ] {
@@ -122,6 +131,8 @@ impl Store {
         }
         for (field, definition) in [
             ("peer", "INTEGER REFERENCES bots(id)"),
+            ("endpoint", "TEXT"),
+            ("provider", "INTEGER"),
             ("was_hosted", "INTEGER CHECK(was_hosted IN (0,1))"),
             ("had_search", "INTEGER CHECK(had_search IN (0,1))"),
         ] {
@@ -144,6 +155,12 @@ impl Store {
          CREATE INDEX IF NOT EXISTS inbox ON entries(peer,id) WHERE peer IS NOT NULL;
          COMMIT;",
         )?;
+        for hosted in [false, true] {
+            db.execute(
+                "UPDATE bots SET endpoint=? WHERE hosted=? AND endpoint=''",
+                params![providers::default_url(hosted), hosted],
+            )?;
+        }
         Ok(Self(db, None))
     }
     pub fn pref(&self, key: &str) -> Result<Option<u32>> {
@@ -163,7 +180,7 @@ impl Store {
         Ok(self
             .0
             .prepare(
-                "SELECT id,name,model,avatar,rules,hosted,search,prompt,photo FROM bots ORDER BY id",
+                "SELECT id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key FROM bots ORDER BY id",
             )?
             .query_map([], |r| {
                 Ok(Bot {
@@ -175,12 +192,16 @@ impl Store {
                     hosted: r.get(5)?,
                     search: r.get(6)?,
                     prompt: r.get(7)?,
+                    endpoint:r.get(9)?,
+                    provider:*Provider::ALL.get(r.get::<_,u32>(10)? as usize).ok_or(rusqlite::Error::InvalidQuery)?,
+                    model_key:r.get(11)?,
+                    search_key:r.get(12)?,
                     photo:r.get::<_,Option<Vec<u8>>>(8)?.map(|bytes|std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png,bytes))),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
-    pub fn save(&self, bot: &Bot) -> Result<i64> {
+    pub fn validate(bot: &Bot) -> Result<()> {
         validate_name(&bot.name)?;
         ensure!(
             !bot.model.trim().is_empty()
@@ -193,11 +214,15 @@ impl Store {
             "System prompts are limited to 16 KiB."
         );
         ensure!(bot.rules.len() <= 8192, "Rules are limited to 8 KiB.");
+        Ok(())
+    }
+    pub fn save(&self, bot: &Bot) -> Result<i64> {
+        Self::validate(bot)?;
         Ok(self.0.query_row(
-            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo,identity)
- VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key,identity)
+ VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
  model=excluded.model,avatar=excluded.avatar,rules=excluded.rules,hosted=excluded.hosted,
- search=excluded.search,prompt=excluded.prompt,photo=excluded.photo RETURNING id",
+ search=excluded.search,prompt=excluded.prompt,photo=excluded.photo,endpoint=excluded.endpoint,provider=excluded.provider,model_key=excluded.model_key,search_key=excluded.search_key RETURNING id",
             params![
                 bot.id,
                 bot.name,
@@ -207,7 +232,7 @@ impl Store {
                 bot.hosted,
                 bot.search,
                 bot.prompt,
-                bot.photo.as_ref().map(|im| im.bytes.as_slice())
+                bot.photo.as_ref().map(|im| im.bytes.as_slice()),bot.endpoint,bot.provider as i64,bot.model_key,bot.search_key
             ],
             |r| r.get(0),
         )?)
@@ -221,8 +246,8 @@ impl Store {
     }
     pub fn remember(&self, bot: &Bot, text: &str) -> Result<()> {
         self.0.execute(
-            "INSERT INTO entries(bot,kind,body,was_hosted) VALUES(?,'memory',?,?)",
-            params![bot.id, text, bot.hosted],
+            "INSERT INTO entries(bot,kind,body,was_hosted,endpoint) VALUES(?,'memory',?,?,?)",
+            params![bot.id, text, bot.hosted, bot.endpoint],
         )?;
         Ok(())
     }
@@ -237,7 +262,7 @@ impl Store {
     ) -> Result<i64> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO entries(bot,chat,kind,body,was_hosted) VALUES(?,?,?,?,?)",
+            "INSERT INTO entries(bot,chat,kind,body,was_hosted,endpoint) VALUES(?,?,?,?,?,(SELECT endpoint FROM bots WHERE id=?1))",
             params![bot, chat, kind, body, hosted],
         )?;
         let id = tx.last_insert_rowid();
@@ -298,7 +323,7 @@ impl Store {
             );
         }
         tx.execute(
-            "INSERT INTO entries(bot,chat,kind,body,was_hosted) VALUES(?,?,'user',?,?)",
+            "INSERT INTO entries(bot,chat,kind,body,was_hosted,endpoint) VALUES(?,?,'user',?,?,(SELECT endpoint FROM bots WHERE id=?1))",
             params![bot, chat, text, hosted],
         )?;
         let id = tx.last_insert_rowid();
@@ -355,7 +380,7 @@ impl Store {
             }
             // A burst of receipts must neither enter nor evict the model's conversation.
             "context" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND was_hosted=?3 AND kind IN ('user','assistant') ORDER BY id DESC LIMIT 20"
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND chat=?2 AND endpoint=(SELECT endpoint FROM bots WHERE id=?1) AND was_hosted=?3 AND kind IN ('user','assistant') ORDER BY id DESC LIMIT 20"
             }
             "history" => {
                 "SELECT id,kind,substr(body,1,90),at FROM entries WHERE bot=?1 AND chat=id ORDER BY id DESC LIMIT 100"
@@ -369,7 +394,7 @@ impl Store {
             "memory" => {
                 "WITH active AS (
                   SELECT id FROM entries WHERE bot=?1 AND kind='memory'
-                  AND was_hosted=(SELECT hosted FROM bots WHERE id=?1) ORDER BY id DESC LIMIT 12
+                  AND endpoint=(SELECT endpoint FROM bots WHERE id=?1) AND was_hosted=(SELECT hosted FROM bots WHERE id=?1) ORDER BY id DESC LIMIT 12
                 )
                 SELECT id,kind,CASE WHEN id IN active THEN 'Active · ' ELSE '' END ||
                  CASE was_hosted WHEN 0 THEN 'Local · ' WHEN 1 THEN 'Hosted · ' ELSE 'Archived · ' END || body,at
@@ -377,7 +402,7 @@ impl Store {
                  LIMIT 31 OFFSET COALESCE(?2,0)"
             }
             "notes" => {
-                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' AND was_hosted=?3 ORDER BY id DESC LIMIT 12"
+                "SELECT id,kind,body,at FROM entries WHERE bot=?1 AND kind='memory' AND endpoint=(SELECT endpoint FROM bots WHERE id=?1) AND was_hosted=?3 ORDER BY id DESC LIMIT 12"
             }
             _ => anyhow::bail!("Unknown view"),
         };
@@ -441,8 +466,8 @@ impl Store {
             "Enter a task and a delay of 1–525600 minutes."
         );
         self.0.execute(
-            "INSERT INTO entries(bot,kind,body,due,was_hosted,had_search) VALUES(?,'task',?,?,?,?)",
-            params![bot.id, body, now() + minutes * 60, bot.hosted, bot.search],
+            "INSERT INTO entries(bot,kind,body,due,was_hosted,had_search,endpoint,provider) VALUES(?,'task',?,?,?,?,?,?)",
+            params![bot.id, body, now() + minutes * 60, bot.hosted, bot.search,bot.endpoint,bot.provider as i64],
         )?;
         Ok(())
     }
@@ -468,14 +493,14 @@ impl Store {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let policy = tx.query_row(
-            "SELECT was_hosted,had_search FROM entries WHERE id=? AND bot=? AND kind='task' AND due<=?",
-            params![task, bot.id, at],
-            |r| Ok((r.get::<_, Option<bool>>(0)?, r.get::<_, Option<bool>>(1)?)),
+            "SELECT was_hosted,had_search,endpoint IS ?4 AND (?5=0 OR provider IS ?6) FROM entries WHERE id=?1 AND bot=?2 AND kind='task' AND due<=?3",
+            params![task, bot.id, at,bot.endpoint,bot.search,bot.provider as i64],
+            |r| Ok((r.get::<_, Option<bool>>(0)?, r.get::<_, Option<bool>>(1)?,r.get::<_,bool>(2)?)),
         ).optional()?;
         let Some(policy) = policy else {
             return Ok(None);
         };
-        if !matches!(policy, (Some(hosted), Some(search))
+        if !matches!(policy, (Some(hosted), Some(search),true)
             if oncilla_gate::may_run_task(hosted, bot.hosted, search, bot.search))
         {
             tx.execute(
@@ -487,7 +512,7 @@ impl Store {
             return Ok(None);
         }
         tx.execute(
-            "INSERT INTO entries(bot,kind,body,was_hosted) SELECT bot,'user',body,was_hosted FROM entries WHERE id=?",
+            "INSERT INTO entries(bot,kind,body,was_hosted,endpoint) SELECT bot,'user',body,was_hosted,endpoint FROM entries WHERE id=?",
             [task],
         )?;
         let thread = tx.last_insert_rowid();
@@ -764,6 +789,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn destinations_are_scoped_inside_each_provider_class() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let mut bot = db.bots()?.remove(0);
+        let chat = db.send(1, None, "private")?;
+        db.remember(&bot, "private note")?;
+        bot.search = true;
+        for change_endpoint in [true, false] {
+            db.schedule(&bot, "task", 1)?;
+            let mut changed = bot.clone();
+            if change_endpoint {
+                changed.endpoint = "http://127.0.0.1:7000/v1/chat/completions".into();
+            } else {
+                changed.provider = Provider::Exa;
+            }
+            db.save(&changed)?;
+            let later = now() + 90;
+            let (task, _) = db.next(later, &Default::default())?.unwrap();
+            assert!(db.claim(&changed, task, later)?.is_none());
+            let (messages, notes) = db.context(&changed, chat)?;
+            assert_eq!(messages.is_empty(), change_endpoint);
+            assert_eq!(notes.is_empty(), change_endpoint);
+            db.save(&bot)?;
+        }
+        Ok(())
+    }
     #[test]
     fn claim_once() -> Result<()> {
         let mut db = Store::init(Connection::open_in_memory()?)?;

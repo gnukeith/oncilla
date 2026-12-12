@@ -30,7 +30,7 @@ pub fn sources(id: i64, cards: &[Card]) -> impl IntoElement {
         .flex_wrap()
         .gap_1()
         .mt_1()
-        .child(section("Brave sources"))
+        .child(section("Search sources"))
         .children(
             cards
                 .iter()
@@ -86,7 +86,7 @@ impl LocationGrant {
     pub fn consume(self, scheduled: bool, bot: &Bot, chat: Option<i64>) -> Option<Position> {
         oncilla_gate::may_share_position(
             scheduled,
-            bot.search,
+            bot.web() == Some(Provider::Brave),
             bot.id == self.bot,
             chat == self.chat,
         )
@@ -128,7 +128,7 @@ async fn location() -> Result<Position> {
 }
 impl Oncilla {
     pub fn locate(&mut self, cx: &mut Context<Self>) {
-        if self.locating || !self.bot().search {
+        if self.locating || self.bot().web() != Some(Provider::Brave) {
             return;
         }
         self.locating = true;

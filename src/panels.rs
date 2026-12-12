@@ -102,6 +102,10 @@ impl Oncilla {
                 model: b.model.clone(),
                 hosted: false,
                 search: false,
+                provider: Provider::Brave,
+                endpoint: providers::default_url(false),
+                model_key: None,
+                search_key: None,
             }
         } else {
             b.clone()

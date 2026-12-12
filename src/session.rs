@@ -23,7 +23,8 @@ pub(super) struct Draft {
     bot: i64,
     chat: Option<i64>,
     hosted: bool,
-    search: bool,
+    search: Option<Provider>,
+    endpoint: String,
     text: SharedString,
     image: Option<photo::Attachment>,
 }
@@ -125,7 +126,8 @@ impl Oncilla {
                 bot: self.bot().id,
                 chat: self.chat_id,
                 hosted: self.bot().hosted,
-                search: self.bot().search,
+                search: self.bot().web(),
+                endpoint: self.bot().endpoint.clone(),
                 text,
                 image: self.attachment.take(),
             });
@@ -141,8 +143,8 @@ impl Oncilla {
                 oncilla_gate::may_restore_draft(
                     d.bot == bot.id,
                     d.chat == self.chat_id,
-                    d.hosted == bot.hosted,
-                    d.search == bot.search,
+                    d.hosted == bot.hosted && d.endpoint == bot.endpoint,
+                    d.search == bot.web(),
                 )
             })
             .and_then(|i| self.drafts.remove(i));
@@ -247,7 +249,7 @@ impl Oncilla {
         let mode = if scheduled { Mode::Chat } else { self.mode };
         ensure!(
             mode != Mode::Research || bot.search,
-            "Enable Brave Search in Settings for Deep research."
+            "Enable web search in Settings for Deep research."
         );
         let image = if scheduled {
             None

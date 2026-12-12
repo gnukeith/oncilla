@@ -10,6 +10,8 @@ mod mcp;
 mod panels;
 mod photo;
 mod plugins;
+mod providers;
+use providers::Provider;
 mod rich;
 mod session;
 mod stream;

@@ -87,9 +87,9 @@ impl Store {
                 .png
                 .map(|png| crate::photo::thumbnail(&STANDARD.decode(png)?))
                 .transpose()?;
-            tx.execute("INSERT INTO bots(identity,name,avatar,photo) VALUES(?,?,?,?)
+            tx.execute("INSERT INTO bots(identity,name,avatar,photo,endpoint) VALUES(?,?,?,?,?)
          ON CONFLICT(identity) DO UPDATE SET name=excluded.name,avatar=excluded.avatar,photo=excluded.photo",
-         params![key,profile.name,profile.avatar,photo.as_ref().map(|p|p.bytes.as_slice())])?;
+         params![key,profile.name,profile.avatar,photo.as_ref().map(|p|p.bytes.as_slice()),providers::default_url(false)])?;
         }
         tx.commit()?;
         Ok(())
