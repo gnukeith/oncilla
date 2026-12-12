@@ -164,8 +164,8 @@ impl Oncilla {
         let tex = f.tex.clone();
         col()
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette().bg))
+            .text_color(rgb(palette().text))
             .text_size(px(14.))
             .p_6()
             .gap_4()
@@ -193,7 +193,7 @@ impl Oncilla {
                     .font_family("monospace")
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(TILE))
+                    .bg(rgb(palette().tile))
                     .child(tex.clone()),
             )
             .child(
@@ -204,7 +204,7 @@ impl Oncilla {
                     .child(
                         button("explain")
                             .bg(rgb(0x243c35))
-                            .text_color(rgb(MINT))
+                            .text_color(rgb(palette().accent))
                             .child("Explain equation")
                             .on_click(cx.listener(move |s, _, w, cx| s.explain(&tex, w, cx))),
                     ),
@@ -259,7 +259,7 @@ impl Oncilla {
                         .child(
                             button(("hint", i))
                                 .justify_start()
-                                .text_color(rgb(MINT))
+                                .text_color(rgb(palette().accent))
                                 .child(icon(I::Lightbulb, 15.))
                                 .child(if open { "Hide hint" } else { "Reveal hint" })
                                 .on_click(move |_, _, cx| {
@@ -300,18 +300,18 @@ impl Oncilla {
         let style = TextViewStyle::default()
             .with_table(table)
             .with_dark(true)
-            .with_foreground(rgb(TEXT).into())
-            .with_muted_foreground(rgb(SOFT).into())
-            .with_link(rgb(MINT).into())
-            .with_link_hover(rgb(MINT).into())
+            .with_foreground(rgb(palette().text).into())
+            .with_muted_foreground(rgb(palette().soft).into())
+            .with_link(rgb(palette().accent).into())
+            .with_link_hover(rgb(palette().accent).into())
             .with_paragraph_gap(rems(if self.compact { 0.35 } else { 0.65 }))
-            .with_border(rgb(LINE).into())
+            .with_border(rgb(palette().line).into())
             .with_code_background(rgb(0x101214).into())
             .with_code_block(StyleRefinement::default().pt(px(43.)).rounded_lg())
-            .with_table_head(StyleRefinement::default().bg(rgb(TILE)))
+            .with_table_head(StyleRefinement::default().bg(rgb(palette().tile)))
             .with_inline_code(HighlightStyle {
                 background_color: Some(rgb(0x293631).into()),
-                color: Some(rgb(MINT).into()),
+                color: Some(rgb(palette().accent).into()),
                 ..Default::default()
             });
         let view = TextView::new(&state)
@@ -340,7 +340,7 @@ impl Oncilla {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(palette().soft))
                             .child(code.lang().unwrap_or("text".into())),
                     )
                     .child(copy_button("copy", code.code(), "Copy code"))

@@ -31,7 +31,7 @@ pub(super) fn spell(chat: i64, motion: bool) -> AnyElement {
         ))
         .child(layer(
             include_bytes!("runes.svg"),
-            MINT,
+            palette().accent,
             TimedTransformation::new(Duration::from_secs(4))
                 .to(Transformation::rotate(radians(-TAU))),
         ))
@@ -47,7 +47,7 @@ pub(super) fn spell(chat: i64, motion: bool) -> AnyElement {
         .debug_selector(|| "thinking".into())
         .gap_2()
         .text_size(px(14.))
-        .text_color(rgb(MINT))
+        .text_color(rgb(palette().accent))
         .child(circle);
     if !motion {
         return indicator.child("Thinking…").into_any_element();

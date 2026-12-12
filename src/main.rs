@@ -30,13 +30,8 @@ use gpui_kit::{
     *,
 };
 use store::{Bot, Store};
-const BG: u32 = 0x161719;
-const SIDE: u32 = 0x101113;
-const TILE: u32 = 0x222427;
-const LINE: u32 = 0x303235;
-const TEXT: u32 = 0xeff0f2;
-const SOFT: u32 = 0x9b9ea6;
-const MINT: u32 = 0x92e4c3;
+mod theme;
+use theme::palette;
 fn row() -> Div {
     div().flex().items_center()
 }
@@ -61,11 +56,11 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .px_3()
         .h(px(36.))
         .rounded_lg()
-        .hover(|s| s.bg(rgb(LINE)))
+        .hover(|s| s.bg(rgb(palette().line)))
 }
 fn section(label: &'static str) -> Div {
     div()
-        .text_color(rgb(SOFT))
+        .text_color(rgb(palette().soft))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(label)
@@ -83,7 +78,7 @@ impl Bot {
     }
     fn preset(avatar: u32, n: f32) -> Div {
         let (color, glyph) = match avatar {
-            0 => (MINT, mark(n * 0.68)),
+            0 => (palette().accent, mark(n * 0.68)),
             1 => (0xbcb3ff, icon(I::Telescope, n * 0.59)),
             3 => (0x96ccff, icon(I::Globe, n * 0.58)),
             4 => (0xf9aacb, icon(I::GraduationCap, n * 0.58)),
@@ -115,7 +110,7 @@ impl Mode {
     }
     fn image(self) -> I {
         match self {
-            Self::Chat => I::SlidersHorizontal,
+            Self::Chat => I::Sparkles,
             Self::Research => I::Telescope,
             Self::Study => I::GraduationCap,
         }
@@ -170,6 +165,7 @@ struct Oncilla {
 }
 impl Oncilla {
     fn new(db: Store, bots: Vec<Bot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        theme::apply(db.pref("Theme").ok().flatten().unwrap_or_default(), cx);
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
@@ -281,15 +277,13 @@ impl Oncilla {
             .h_full()
             .px_3()
             .pb_4()
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(0x252629))
+            .bg(rgb(palette().side))
             .child(
                 row()
                     .px_2()
                     .h(px(74.))
                     .gap_2()
-                    .child(mark(27.).text_color(rgb(MINT)))
+                    .child(mark(27.).text_color(rgb(palette().accent)))
                     .child(
                         div()
                             .text_size(px(19.))
@@ -300,7 +294,7 @@ impl Oncilla {
                     .child(
                         button("collapse")
                             .px_2()
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(palette().soft))
                             .child(icon(I::PanelLeft, 17.))
                             .on_click(cx.listener(Self::toggle_sidebar)),
                     ),
@@ -316,7 +310,7 @@ impl Oncilla {
                         button("add")
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Create, w, cx)))
                             .px_2()
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(palette().soft))
                             .child(icon(I::Plus, 16.)),
                     ),
             )
@@ -329,13 +323,17 @@ impl Oncilla {
                     .overflow_y_scroll()
                     .gap_1()
                     .children(self.bots.iter().enumerate().map(|(ix, bot)| {
-                        button(("bot", ix))
+                        row().id(("bot", ix)).px_3().cursor_pointer()
                             .h(px(44.))
                             .flex_shrink_0()
                             .justify_start()
+                            .rounded_xl()
+                            .hover(|s| s.bg(rgba((palette().text << 8) | 0x13)))
                             .gap_3()
-                            .when(self.active == ix, |s| s.bg(rgb(0x25282a)))
-                            .child(bot.avatar(26.))
+                            .when(self.active == ix, |s| {
+                                s.bg(rgba((palette().text << 8) | 0x0e))
+                            })
+                            .child(bot.avatar(30.))
                             .child(div().truncate().child(bot.name.clone()))
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 if ix != s.active {
@@ -344,7 +342,6 @@ impl Oncilla {
                             }))
                     })),
             )
-            .child(div().mx_2().h(px(1.)).bg(rgb(LINE)).mb_2())
             .child(
                 button("plugins")
                     .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Extensions, w, cx)))
@@ -362,7 +359,7 @@ impl Oncilla {
             )
             .child(
                 button("settings")
-                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Profile, w, cx)))
+                    .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx)))
                     .justify_start()
                     .gap_3()
                     .h(px(44.))
@@ -376,12 +373,51 @@ impl Oncilla {
                     .child("Settings"),
             )
     }
-    fn header(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+    fn window_controls() -> Div {
+        row()
+            .child(
+                button("minimize")
+                    .px_0()
+                    .w(px(36.))
+                    .child(icon(I::Minus, 15.))
+                    .on_click(|_, w, _| w.minimize_window()),
+            )
+            .child(
+                button("maximize")
+                    .px_0()
+                    .w(px(36.))
+                    .child(icon(I::Square, 12.))
+                    .on_click(|_, w, _| w.zoom_window()),
+            )
+            .child(
+                row().id("quit").h(px(36.)).rounded_lg().justify_center().cursor_pointer()
+                    .px_0()
+                    .w(px(36.))
+                    .hover(|s| s.bg(rgb(0xba3948)).text_color(rgb(0xffffff)))
+                    .child(icon(I::X, 15.))
+                    .on_click(|_, w, _| w.remove_window()),
+            )
+            .text_color(rgb(palette().soft))
+    }
+    fn header(&self, width: Pixels, controls: bool, cx: &mut Context<Self>) -> Div {
         let bot = &self.bots[self.active];
         row()
-            .h(px(70.))
+            .h(px(60.))
+            .relative()
             .flex_shrink_0()
-            .px_5()
+            .px_3()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, |e, w, _| {
+                        if e.click_count == 2 {
+                            w.zoom_window()
+                        } else if e.position.y > px(5.) {
+                            w.start_window_move()
+                        }
+                    }),
+            )
             .child(row().flex_1().when(
                 !self.sidebar || (self.panel.is_some() && width < px(980.)),
                 |d| {
@@ -394,7 +430,10 @@ impl Oncilla {
             ))
             .child(
                 button("activity")
-                    .h(px(40.))
+                    .h(px(39.))
+                    .bg(rgb(palette().tile))
+                    .rounded_full()
+                    .pl_2()
                     .gap_2()
                     .child(bot.avatar(26.))
                     .child(
@@ -402,22 +441,23 @@ impl Oncilla {
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .max_w(px(if self.panel.is_some() && width < px(1060.) {
-                                        74.
-                                    } else {
-                                        160.
-                                    }))
+                                    .max_w(px(if width < px(1060.) { 74. } else { 160. }))
                                     .truncate()
                                     .child(bot.name.clone()),
                             )
                             .when(bot.hosted || bot.search, |d| {
                                 d.child(
-                                    section(match (bot.hosted, bot.search) {
-                                        (true, true) => "Hosted · Brave",
-                                        (true, false) => "Hosted",
-                                        _ => "Local · Brave",
-                                    })
-                                    .text_size(px(11.)),
+                                    div()
+                                        .text_color(rgb(palette().soft))
+                                        .child(match bot.web() {
+                                            Some(provider) => format!(
+                                                "{} · {}",
+                                                if bot.hosted { "Hosted" } else { "Local" },
+                                                provider.name()
+                                            ),
+                                            None => "Hosted".into(),
+                                        })
+                                        .text_size(px(11.)),
                                 )
                             }),
                     )
@@ -430,7 +470,7 @@ impl Oncilla {
                             },
                             14.,
                         )
-                        .text_color(rgb(SOFT)),
+                        .text_color(rgb(palette().soft)),
                     )
                     .on_click(cx.listener(|s, _, w, cx| {
                         if s.panel == Some(Panel::Activity) {
@@ -448,53 +488,24 @@ impl Oncilla {
                     .child(
                         button("new")
                             .on_click(cx.listener(|s, _, w, cx| s.open_chat(None, w, cx)))
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(palette().soft))
                             .child(icon(I::SquarePen, 18.)),
                     )
-                    .child(
-                        button("layout")
-                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx)))
-                            .text_color(rgb(SOFT))
-                            .child(icon(I::SlidersHorizontal, 18.)),
-                    ),
+                    .when(controls, |d| d.child(Self::window_controls())),
             )
     }
     fn composer(&self, cx: &mut Context<Self>) -> Div {
         let owner = cx.weak_entity();
         col()
             .w_full()
-            .bg(rgb(TILE))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(rgb(0x393b40))
-            .p_3()
+            .bg(rgb(palette().tile))
+            .rounded(px(26.))
+            .p_2()
             .gap_2()
             .when(self.decoding, |d| d.child(section("Preparing image…")))
             .when_some(self.attachment.as_ref(), |d, image| {
                 d.child(self.preview(image, cx))
             })
-            .child(
-                div()
-                    .px_1()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menu))
-                    .child(
-                        Textarea::new(&self.draft)
-                            .appearance(false)
-                            .bordered(false)
-                            .on_paste(move |item, _, cx| {
-                                let Some(img) = item.entries().iter().find(|e| {
-                                    matches!(
-                                        e,
-                                        ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
-                                    )
-                                }) else {
-                                    return false;
-                                };
-                                let _ = owner.update(cx, |s, cx| s.attach(Some(img.clone()), cx));
-                                true
-                            }),
-                    ),
-            )
             .child(
                 row()
                     .gap_1()
@@ -502,16 +513,42 @@ impl Oncilla {
                         button("attach")
                             .w(px(35.))
                             .px_0()
-                            .text_color(rgb(0xc7c9ce))
-                            .child(icon(I::ImagePlus, 18.))
+                            .text_color(rgb(palette().soft))
+                            .child(icon(I::Plus, 19.))
                             .on_click(cx.listener(|s, _, _, cx| s.attach(None, cx))),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menu))
+                            .child(
+                                Textarea::new(&self.draft)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .on_paste(move |item, _, cx| {
+                                        let Some(img) = item.entries().iter().find(|e| {
+                                            matches!(
+                                                e,
+                                                ClipboardEntry::Image(_)
+                                                    | ClipboardEntry::ExternalPaths(_)
+                                            )
+                                        }) else {
+                                            return false;
+                                        };
+                                        let _ = owner
+                                            .update(cx, |s, cx| s.attach(Some(img.clone()), cx));
+                                        true
+                                    }),
+                            ),
                     )
                     .child(
                         button("skills")
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Skills, w, cx)))
                             .w(px(35.))
                             .px_0()
-                            .text_color(rgb(0xc7c9ce))
+                            .text_color(rgb(palette().soft))
                             .child(icon(I::BookOpen, 18.)),
                     )
                     .child(
@@ -519,29 +556,28 @@ impl Oncilla {
                             .rounded_full()
                             .h(px(34.))
                             .px_2()
-                            .text_color(rgb(0xc7c9ce))
+                            .text_color(rgb(palette().soft))
                             .when(self.mode != Mode::Chat || self.menu, |d| {
-                                d.text_color(rgb(MINT)).bg(rgb(0x293d37))
+                                d.text_color(rgb(palette().accent)).bg(rgb(palette().line))
                             })
                             .child(icon(self.mode.image(), 16.))
-                            .child(self.mode.title())
-                            .child(icon(I::ChevronDown, 14.))
+                            .when(self.mode != Mode::Chat, |d| d.child(self.mode.title()))
+                            .child(icon(I::ChevronDown, 13.))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.menu = !s.menu;
                                 s.draft.update(cx, |draft, cx| draft.focus(w, cx));
                                 cx.notify()
                             })),
                     )
-                    .child(fill())
                     .child(
                         button("send")
                             .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))
                             .rounded_full()
                             .size(px(36.))
                             .px_0()
-                            .bg(rgb(MINT))
-                            .active(|s| s.bg(rgb(0xbdeedc)))
-                            .text_color(rgb(BG))
+                            .bg(rgb(palette().accent))
+                            .active(|s| s.bg(rgb(palette().text)))
+                            .text_color(rgb(palette().bg))
                             .child(icon(I::ArrowUp, 20.)),
                     ),
             )
@@ -563,8 +599,8 @@ impl Oncilla {
                         .map(|(i, mode)| {
                             button(("mode", i))
                                 .rounded_full()
-                                .bg(rgb(TILE))
-                                .when(self.mode == mode, |d| d.text_color(rgb(MINT)))
+                                .bg(rgb(palette().tile))
+                                .when(self.mode == mode, |d| d.text_color(rgb(palette().accent)))
                                 .child(icon(mode.image(), 16.))
                                 .child(if mode == Mode::Chat {
                                     "Standard"
@@ -578,16 +614,19 @@ impl Oncilla {
                                 }))
                         }),
                 )
-                .when(self.bot().search && self.position.is_none(), |d| {
-                    d.child(
-                        button("locate")
-                            .rounded_full()
-                            .bg(rgb(TILE))
-                            .child(icon(I::MapPin, 15.))
-                            .child("Share area with Brave once")
-                            .on_click(cx.listener(|s, _, _, cx| s.locate(cx))),
-                    )
-                });
+                .when(
+                    self.bot().web() == Some(Provider::Brave) && self.position.is_none(),
+                    |d| {
+                        d.child(
+                            button("locate")
+                                .rounded_full()
+                                .bg(rgb(palette().tile))
+                                .child(icon(I::MapPin, 15.))
+                                .child("Share area with Brave once")
+                                .on_click(cx.listener(|s, _, _, cx| s.locate(cx))),
+                        )
+                    },
+                );
         }
         strip
     }
@@ -601,7 +640,7 @@ impl Oncilla {
                     let glyph = [I::Scale, I::CalendarDays, I::PenLine][i % 3];
                     button(("suggestion", i))
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(palette().line))
                         .rounded_full()
                         .text_size(px(13.))
                         .text_color(rgb(0xbfc2c8))
@@ -651,7 +690,7 @@ impl Oncilla {
                         d.child(
                             button("older")
                                 .flex_shrink_0()
-                                .text_color(rgb(SOFT))
+                                .text_color(rgb(palette().soft))
                                 .child("Older messages")
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     if let Some(first) = s.messages.first() {
@@ -677,7 +716,7 @@ impl Oncilla {
                                     button(("handoff", entry.id as usize))
                                         .rounded_full()
                                         .max_w_full()
-                                        .bg(rgb(TILE))
+                                        .bg(rgb(palette().tile))
                                         .text_size(px(13.))
                                         .text_color(rgb(0xc9cbd0))
                                         .child(peer.avatar(21.))
@@ -696,7 +735,10 @@ impl Oncilla {
                                             component::tooltip::Tooltip::new(description.clone())
                                                 .build(w, cx)
                                         })
-                                        .child(icon(I::ChevronRight, 13.).text_color(rgb(SOFT)))
+                                        .child(
+                                            icon(I::ChevronRight, 13.)
+                                                .text_color(rgb(palette().soft)),
+                                        )
                                         .on_click(cx.listener(|s, _, w, cx| {
                                             s.show(Panel::Activity, w, cx)
                                         })),
@@ -736,7 +778,7 @@ impl Oncilla {
                                                     div()
                                                         .flex_shrink_0()
                                                         .text_size(px(11.))
-                                                        .text_color(rgb(SOFT))
+                                                        .text_color(rgb(palette().soft))
                                                         .child(entry.stamp.clone()),
                                                 )
                                             }),
@@ -756,7 +798,7 @@ impl Oncilla {
                                     .child(
                                         div()
                                             .when(user, |d| {
-                                                d.rounded_xl().bg(rgb(0x253b34)).px_4().py_2()
+                                                d.rounded_xl().bg(rgb(palette().line)).px_4().py_2()
                                             })
                                             .when(entry.kind == "error", |d| {
                                                 d.text_color(rgb(0xffadab))
@@ -779,7 +821,7 @@ impl Oncilla {
                                             d.child(
                                                 div()
                                                     .text_size(px(12.))
-                                                    .text_color(rgb(SOFT))
+                                                    .text_color(rgb(palette().soft))
                                                     .child(label.clone()),
                                             )
                                         },
@@ -790,7 +832,7 @@ impl Oncilla {
                         d.child(
                             button("newer")
                                 .flex_shrink_0()
-                                .text_color(rgb(MINT))
+                                .text_color(rgb(palette().accent))
                                 .child("Newer messages")
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.pages.pop();
@@ -835,7 +877,7 @@ impl Oncilla {
             .when(self.locating || self.position.is_some(), |d| {
                 d.child(
                     button("forget-location")
-                        .text_color(rgb(MINT))
+                        .text_color(rgb(palette().accent))
                         .child(icon(I::MapPin, 15.))
                         .child(if self.locating {
                             "Waiting for location permission…"
@@ -899,10 +941,13 @@ impl Render for Oncilla {
         } else if let Some(screen) = self.screen.as_ref().filter(|s| s.expanded) {
             return screen.desktop(window, cx);
         }
-        row()
+        let controls = matches!(window.window_decorations(), Decorations::Client { .. })
+            && !window.is_fullscreen();
+        let workspace = row()
+            .relative()
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette().bg))
+            .text_color(rgb(palette().text))
             .text_size(px(14.))
             .when(self.menu, |d| {
                 d.capture_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
@@ -922,10 +967,19 @@ impl Render for Oncilla {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(window.viewport_size().width, cx))
+                    .child(self.header(
+                        window.viewport_size().width,
+                        controls && self.panel.is_none(),
+                        cx,
+                    ))
                     .child(self.chat(window, cx).min_h_0()),
             )
-            .when_some(self.panel, |d, p| d.child(self.panel_view(p, cx)))
+            .when_some(self.panel, |d, p| d.child(self.panel_view(p, controls, cx)));
+        div().size_full().bg(rgb(palette().bg)).child(
+            component::window_border()
+                .shadow_size(px(0.))
+                .child(workspace),
+        )
     }
 }
 fn load_starter() -> anyhow::Result<Vec<plugins::Suggestion>> {
@@ -970,6 +1024,8 @@ fn main() -> anyhow::Result<()> {
             let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
             gpui_kit::open_window(
                 WindowOptions {
+                    window_decorations: Some(WindowDecorations::Client),
+                    titlebar: None,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(700.), px(540.))),
                     ..Default::default()

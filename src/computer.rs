@@ -260,12 +260,15 @@ struct Proposal {
 }
 fn label(text: impl Into<SharedString>) -> Div {
     div()
-        .text_color(rgb(SOFT))
+        .text_color(rgb(palette().soft))
         .text_size(px(13.))
         .child(text.into())
 }
 fn action(id: &'static str) -> Stateful<Div> {
-    button(id).text_color(rgb(MINT)).bg(rgb(0x233b34)).child(id)
+    button(id)
+        .text_color(rgb(palette().accent))
+        .bg(rgb(palette().tile))
+        .child(id)
 }
 pub(super) struct Inspection(());
 impl Oncilla {
@@ -311,7 +314,7 @@ impl Oncilla {
                     )))
                     .child(
                         button("stop-tool")
-                            .bg(rgb(TILE))
+                            .bg(rgb(palette().tile))
                             .text_color(rgb(0xffadab))
                             .child("Stop")
                             .on_click(cx.listener(|s, _, _, cx| {
@@ -334,15 +337,15 @@ impl Oncilla {
                                 .justify_center()
                                 .rounded_xl()
                                 .size(px(42.))
-                                .bg(rgb(0x233b34))
-                                .text_color(rgb(MINT))
+                                .bg(rgb(palette().tile))
+                                .text_color(rgb(palette().accent))
                                 .child(icon(I::Monitor, 21.)),
                         )
                         .child(col().gap_1().child("QEMU / KVM").child(label(
                             guest.clone().unwrap_or_else(|| "No guest connected".into()),
                         ))),
                 )
-                .child(div().h(px(1.)).bg(rgb(LINE)))
+                .child(div().h(px(1.)).bg(rgb(palette().line)))
                 .when_some(self.screen.as_ref(), |body, screen| {
                     body.child(screen.preview(cx))
                 })
@@ -362,7 +365,7 @@ impl Oncilla {
                 .when(env::var_os("ONCILLA_VM_HOST").is_some(), |d| {
                     d.child(
                         button("status")
-                            .bg(rgb(TILE))
+                            .bg(rgb(palette().tile))
                             .child("Check VM status")
                             .on_click(cx.listener(|s, _, _, cx| s.inspect(cx))),
                     )
@@ -383,7 +386,7 @@ impl Oncilla {
                         let (name, server) = (name.clone(), server.clone());
                         let select = button(SharedString::from(name.clone()))
                             .justify_start()
-                            .bg(rgb(TILE))
+                            .bg(rgb(palette().tile))
                             .child(icon(I::Blocks, 16.))
                             .child(name.clone())
                             .child(fill())
@@ -467,7 +470,7 @@ impl Oncilla {
                         .min_w_0()
                         .whitespace_normal()
                         .p_3()
-                        .bg(rgb(TILE))
+                        .bg(rgb(palette().tile))
                         .rounded_lg()
                         .font_family("monospace")
                         .text_size(px(13.))

@@ -46,8 +46,8 @@ pub fn sources(id: i64, cards: &[Card]) -> impl IntoElement {
                             .px_2()
                             .rounded_full()
                             .text_size(px(12.))
-                            .text_color(rgb(MINT))
-                            .bg(rgb(TILE))
+                            .text_color(rgb(palette().accent))
+                            .bg(rgb(palette().tile))
                             .child(
                                 div()
                                     .max_w(px(192.))
@@ -302,10 +302,10 @@ pub fn gallery(id: i64, cards: &[Card]) -> Div {
                                 .overflow_hidden()
                                 .rounded_lg()
                                 .border_1()
-                                .border_color(rgb(LINE))
-                                .bg(rgb(TILE))
+                                .border_color(rgb(palette().line))
+                                .bg(rgb(palette().tile))
                                 .cursor_pointer()
-                                .hover(|d| d.border_color(rgb(MINT)))
+                                .hover(|d| d.border_color(rgb(palette().accent)))
                                 .when_some(c.image.clone(), |d, im| {
                                     d.child(
                                         img(im).w_full().h(px(112.)).object_fit(ObjectFit::Cover),
@@ -325,7 +325,7 @@ pub fn gallery(id: i64, cards: &[Card]) -> Div {
                                             row()
                                                 .gap_1()
                                                 .text_size(px(11.))
-                                                .text_color(rgb(SOFT))
+                                                .text_color(rgb(palette().soft))
                                                 .child(icon(
                                                     if pictures {
                                                         I::ArrowUpRight

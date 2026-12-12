@@ -291,7 +291,7 @@ impl Screen {
     }
     pub fn preview(&self, cx: &mut Context<Oncilla>) -> Div {
         if let Some(e) = &self.error {
-            return div().text_color(rgb(SOFT)).child(e.clone());
+            return div().text_color(rgb(palette().soft)).child(e.clone());
         }
         let Some(img_data) = &self.frame else {
             return div().child("Connecting…");
@@ -302,9 +302,9 @@ impl Screen {
                 .cursor_pointer()
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(palette().line))
                 .rounded_lg()
-                .hover(|d| d.border_color(rgb(MINT)))
+                .hover(|d| d.border_color(rgb(palette().accent)))
                 .child(
                     img(img_data.clone())
                         .w_full()
@@ -314,12 +314,12 @@ impl Screen {
                 )
                 .child(
                     row()
-                        .bg(rgb(TILE))
+                        .bg(rgb(palette().tile))
                         .px_3()
                         .py_2()
                         .gap_2()
                         .text_size(px(13.))
-                        .child(div().size(px(7.)).rounded_full().bg(rgb(MINT)))
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(palette().accent)))
                         .child("Live display")
                         .child(fill())
                         .child("Expand")
@@ -403,7 +403,7 @@ impl Screen {
         col()
             .size_full()
             .bg(rgb(0x08090a))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(palette().text))
             .text_size(px(14.))
             .child(
                 row()
@@ -411,8 +411,8 @@ impl Screen {
                     .flex_shrink_0()
                     .px_5()
                     .gap_3()
-                    .bg(rgb(SIDE))
-                    .child(icon(I::Monitor, 19.).text_color(rgb(MINT)))
+                    .bg(rgb(palette().side))
+                    .child(icon(I::Monitor, 19.).text_color(rgb(palette().accent)))
                     .child("Computer")
                     .child(section(if self.manual {
                         "You have control · bot paused"
@@ -422,8 +422,8 @@ impl Screen {
                     .child(fill())
                     .child(
                         button("control")
-                            .bg(rgb(MINT))
-                            .text_color(rgb(SIDE))
+                            .bg(rgb(palette().accent))
+                            .text_color(rgb(palette().side))
                             .child(if self.manual {
                                 "Release control"
                             } else {

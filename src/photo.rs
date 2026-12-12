@@ -119,7 +119,7 @@ impl Oncilla {
                     .child(self.edit.avatar(40.))
                     .child(
                         button("upload")
-                            .bg(rgb(TILE))
+                            .bg(rgb(palette().tile))
                             .child(icon(I::Upload, 15.))
                             .child(if self.edit.photo.is_some() {
                                 "Change picture"
@@ -144,7 +144,7 @@ impl Oncilla {
                     .rounded_full()
                     .when(
                         self.edit.photo.is_none() && self.edit.avatar == avatar,
-                        |d| d.border_1().border_color(rgb(TEXT)),
+                        |d| d.border_1().border_color(rgb(palette().text)),
                     )
                     .child(Bot::preset(avatar, 26.))
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -270,7 +270,7 @@ impl Oncilla {
                     .w(px(90.))
                     .h(px(68.))
                     .object_fit(ObjectFit::Contain)
-                    .bg(rgb(SIDE))
+                    .bg(rgb(palette().side))
                     .rounded_lg(),
             )
             .child(

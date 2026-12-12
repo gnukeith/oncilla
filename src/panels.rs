@@ -44,7 +44,7 @@ impl Panel {
 fn hint(s: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
-        .text_color(rgb(SOFT))
+        .text_color(rgb(palette().soft))
         .child(s.into())
 }
 fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
@@ -59,14 +59,13 @@ fn setting(id: &'static str, enabled: bool) -> Stateful<Div> {
                 .h(px(20.))
                 .px(px(3.))
                 .rounded_full()
-                .bg(rgb(if enabled { MINT } else { 0x44464c }))
+                .bg(rgb(if enabled { palette().accent } else { 0x44464c }))
                 .when(enabled, |r| r.justify_end())
-                .child(
-                    div()
-                        .size(px(14.))
-                        .rounded_full()
-                        .bg(rgb(if enabled { BG } else { TEXT })),
-                ),
+                .child(div().size(px(14.)).rounded_full().bg(rgb(if enabled {
+                    palette().bg
+                } else {
+                    palette().text
+                }))),
         )
 }
 impl Oncilla {
@@ -203,10 +202,10 @@ impl Oncilla {
             .justify_start()
             .px_1()
             .gap_3()
-            .child(icon(glyph, 16.).text_color(rgb(SOFT)))
+            .child(icon(glyph, 16.).text_color(rgb(palette().soft)))
             .child(p.title())
             .child(fill())
-            .child(icon(I::ChevronRight, 14.).text_color(rgb(SOFT)))
+            .child(icon(I::ChevronRight, 14.).text_color(rgb(palette().soft)))
             .on_click(cx.listener(move |s, _, w, cx| s.show(p, w, cx)))
     }
     fn panel_content(&self, p: Panel, cx: &mut Context<Self>) -> Div {
@@ -225,8 +224,8 @@ impl Oncilla {
     }
     fn save_button(p: Panel, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         button("save")
-            .bg(rgb(TILE))
-            .text_color(rgb(MINT))
+            .bg(rgb(palette().tile))
+            .text_color(rgb(palette().accent))
             .child(label)
             .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, w, cx) {
                 Ok(()) => match p {
@@ -304,7 +303,7 @@ impl Oncilla {
                 cx,
             ))
             .when(p == Panel::Profile, |d| {
-                d.child(div().h(px(1.)).bg(rgb(LINE)))
+                d.child(div().h(px(1.)).bg(rgb(palette().line)))
                     .child(Self::link(Panel::Memory, I::Brain, cx))
                     .child(Self::link(Panel::Privacy, I::MessagesSquare, cx))
                     .child(Self::link(Panel::Appearance, I::SlidersHorizontal, cx))
@@ -376,7 +375,7 @@ impl Oncilla {
                 d.child(hint("No upcoming tasks."))
             })
             .children(self.tasks.iter().map(|e| self.removable(e, cx)))
-            .child(div().h(px(1.)).bg(rgb(LINE)).my_2())
+            .child(div().h(px(1.)).bg(rgb(palette().line)).my_2())
             .child(section("Recent activity"))
             .when(self.items.is_empty(), |d| {
                 d.child(hint(
@@ -483,7 +482,7 @@ impl Oncilla {
                     .into_iter()
                     .map(|(days, label)| {
                         button(label)
-                            .bg(rgb(TILE))
+                            .bg(rgb(palette().tile))
                             .child(label)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.confirm = Some(days);
@@ -539,7 +538,7 @@ impl Oncilla {
             .child(self.suggestion_list(cx))
             .child(
                 button("reload")
-                    .bg(rgb(TILE))
+                    .bg(rgb(palette().tile))
                     .child("Reload extension")
                     .on_click(cx.listener(|s, _, _, cx| s.reload(cx))),
             )
@@ -553,7 +552,9 @@ impl Oncilla {
             .children(SKILLS.iter().enumerate().map(|(ix, (name, _))| {
                 button(("skill", ix))
                     .justify_start()
-                    .when(self.skill == Some(ix), |b| b.text_color(rgb(MINT)))
+                    .when(self.skill == Some(ix), |b| {
+                        b.text_color(rgb(palette().accent))
+                    })
                     .child(*name)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.skill = if s.skill == Some(ix) { None } else { Some(ix) };
@@ -584,18 +585,17 @@ impl Oncilla {
                     })),
             )
     }
-    pub(super) fn panel_view(&self, p: Panel, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_view(&self, p: Panel, controls: bool, cx: &mut Context<Self>) -> Div {
         col()
-            .bg(rgb(SIDE))
+            .bg(rgb(palette().side))
             .h_full()
             .w(px(348.))
             .flex_shrink_0()
-            .border_l_1()
-            .border_color(rgb(LINE))
             .child(
                 row()
-                    .h(px(70.))
-                    .px_5()
+                    .h(px(60.))
+                    .pl_5()
+                    .pr_3()
                     .justify_between()
                     .child(
                         div()
@@ -613,7 +613,8 @@ impl Oncilla {
                                 s.alert = None;
                                 cx.notify()
                             })),
-                    ),
+                    )
+                    .when(controls, |d| d.child(Self::window_controls())),
             )
             .child(
                 col()
