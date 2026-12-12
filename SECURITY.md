@@ -1,0 +1,47 @@
+# Security and verification
+
+Oncilla runs with the desktop user's permissions. Treat model output, search results, synchronized identities and guest data as untrusted. The local OS account, configured model endpoints, SSH configuration and installed MCP servers must be trusted. A process running as the same user can generally access the workspace. The SQLite database is unencrypted. Use disk encryption and protect backups.
+
+## What has a proof
+
+The application depends on the Rust library in `verification/`. Google Anneal captures every function of that library as compiler MIR. The Lean specification checks the ordered function identities, and the proof establishes termination and the exact result for every Boolean input to each function.
+
+| Rust function | Condition for permission |
+| --- | --- |
+| `may_dispatch` | Primary bot, approved request, local inference and manual control inactive |
+| `may_approve` | Same displayed request, panel and model, with no conflicting work |
+| `may_delegate` | Interactive turn, different bots, matching local or hosted settings |
+| `may_run_task` | Unchanged local or hosted setting and no new search access |
+| `may_share_position` | Interactive search, same consenting bot and chat |
+
+Kani and CBMC check the application sources in `src/authority.rs` and `src/frame.rs` through `verification/model.rs`.
+
+- Every new permit starts pending. The transition check considers every starting state, review input and operation. Approval requires the review conditions above. Only an approved permit can be spent. Spent and revoked permits cannot return to approved. This argument requires serialized operations on the same permit. The application uses a mutex and creates a fresh permit for a new proposal.
+- For arbitrary 16-bit display dimensions and rectangles and any remaining pixel budget, the model checks allocation bounds, rectangle acceptance, budget subtraction, scanline selection and byte ranges. Display geometry is limited to 4096 × 2160. This excludes the socket protocol, rendering backend and input event delivery.
+
+These results assume correct compiler capture, Anneal's experimental pointer-free MIR semantics, the Lean kernel and its admitted foundations, Kani's translation and CBMC's solver. The checks do not prove that a click was genuine, that callers always supply accurate facts, that the deployed binary corresponds to these sources, or that a command is safe. The GUI, database, plugin runtime, third-party tools and model answers do not have end-to-end proofs. Both first-party Rust crates forbid unsafe code. Dependencies can contain unsafe or native code.
+
+## Operational boundaries
+
+- **Commands and MCP tools.** Review the target and full input before approval. SSH can run arbitrary shell commands in the guest. Manual takeover revokes unspent authority and signals an active guest connection. Detached jobs, completed effects and already dispatched MCP calls can survive. MCP discovery itself launches a trusted executable outside the plugin sandbox. Use private config files, restricted credentials, disposable guests and separate accounts.
+- **Privacy.** Local and hosted inference are separate categories. Two endpoints in the same category share history. System prompts and rules apply to both. Search sends the current question excerpt to Brave even on a local bot. A one-question location grant can cover multiple research queries. Search results, model answers and exports can still reveal private information.
+- **Upgrades.** Existing messages and notes without provider metadata remain visible but stay out of model context. Review and recreate any pending tasks that predate permission tracking. Skipped tasks appear in Activity. Older approval logs can contain tool arguments. Clear affected history if necessary and rotate any exposed credentials.
+- **Extensions.** Bubblewrap, user namespaces, process limits and host validation restrict QuickJS plugins. Sandbox setup failure disables plugin loading. This provides no protection against a compromised kernel or all possible native runtime bugs.
+- **Dependencies.** At the initial audit, RustSec marked eight transitive packages as unmaintained with no fixed upgrade listed. They were `bincode`, `instant`, `paste`, `rustls-pemfile`, `ttf-parser`, `zbus_names`, `zvariant` and `zvariant_derive`. Use `cargo tree --target all -i PACKAGE` to trace them. Review replacements as upstream dependencies change. Advisory scans cover known reports for locked dependencies and exclude separately installed MCP servers and OS packages.
+
+## Reproduce the checks
+
+Use x86-64 Linux with the native build dependencies in the README, Rustup with stable Rust, Clippy and rustfmt, Bun, Elan, Git, jq, and Bubblewrap with working unprivileged namespaces. The initial run downloads toolchains, Kani and the pinned Anneal revision.
+
+```sh
+cargo install --locked cargo-audit --version 0.23.0
+cargo install --locked kani-verifier --version 0.68.0
+cargo kani setup
+bash verification/security.sh
+```
+
+Pass `application` or `proofs` to run one group. The application checks exercise the plugin sandbox and run the Rust and Bun suites. The proof job writes `target/model-check.log` and `target/receipt.json`. It requires a clean Anneal checkout, whole-library coverage, kernel replay, the expected source hash and no unfinished declarations. The receipt checks are consistency checks on a fresh local run. A receipt supplied by someone else is not an authenticated attestation.
+
+Live integration tests are separate. Run `cargo test --locked guest_smoke -- --ignored` only against a configured test guest. It executes `hostname` once and checks replay rejection. Run `cargo test --locked discover_configured -- --ignored` only with a test configuration containing trusted MCP servers. This starts all listed servers.
+
+If reporting an issue, use a private channel with the maintainer. Include the affected revision, scope, redacted reproduction and observed impact. Omit credentials, personal conversations, location data, database files and SSH keys.

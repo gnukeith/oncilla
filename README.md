@@ -16,7 +16,7 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, develop
 - The recipient's chat shows only the sender's avatar and a receipt. The instruction and reply are visible in both bots' Activity panels. Neither the receipt nor the exchange enters the recipient's normal model context. The sender uses the advice to answer your question.
 - **Modes** offers Study for guided practice and Deep research for three Brave searches with a synthesis of the returned snippets and source links. Oncilla does not fetch the full articles. When search is enabled, ordinary questions also trigger a search.
 - Select a bundled skill to add its instructions to the conversation. Skills do not install or grant access to tools.
-- **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens.
+- **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens. A task is skipped if its local or hosted setting changed, it gained search access, or it predates permission tracking. Its text remains in Activity for manual rescheduling.
 - **Settings → Appearance → Dev mode** is off by default. It shows time to first visible text and tokens per second when the streaming server provides timing or token counts.
 
 ## Rich replies and images
@@ -45,7 +45,9 @@ Set these environment variables before launching. Keep API keys outside the repo
 | `ONCILLA_MCP_CONFIG` | Absolute path to a trusted JSON file for local stdio MCP servers. |
 | `ONCILLA_PLUGIN` | Path to a compiled JavaScript suggestion expression. Use **Extensions** to reload it after editing. |
 
-Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews, search cards and approved tool inputs. The directory is private to the user and the database uses mode 0600. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
+Oncilla stores an unencrypted SQLite database at `$XDG_DATA_HOME/oncilla/workspace.db` or `~/.local/share/oncilla/workspace.db`. It includes message previews and search cards. New tool approval records contain the target name only. Older records may still include command text or arguments. The directory is private to the user and the database uses mode 0600. **Chat history** can clear messages, shared DM records, memory and tasks for the last 24 hours, 7 days, 30 days or all time. This retains the profile and cannot erase provider logs, backups or text already incorporated into another bot's answers.
+
+Local and hosted messages and memories have separate model context. On upgrade, older messages remain visible and older notes appear as **Archived**. Oncilla excludes records without a known provider setting from model requests. To use an archived note again, save it under the intended provider. The bot's system prompt and rules remain shared across both settings. Changing the endpoint within one setting keeps its context.
 
 ## Computer
 
@@ -69,7 +71,7 @@ ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
 
 Use **Activity → Connected apps** on the local primary bot. Choosing a server starts its executable to discover tools. Choose a tool, describe a task and review the exact JSON arguments before approving a single call. Each call starts a fresh stdio session. Tool output goes to the local model for a summary.
 
-**Only configure trusted servers.** They run as your OS account outside the plugin sandbox, even during discovery. They receive HOME, a limited PATH and their configured environment. Protect the config with mode 0600 and keep it outside the repository. Prefer a test vault or board and narrowly scoped credentials.
+**Only configure trusted servers.** They run as your OS account outside the plugin sandbox, even during discovery. They receive HOME, a limited PATH and their configured environment. Keep the config outside the repository. Oncilla requires a regular file owned by your account without group or other access, symlinks or extra hard links. Use mode 0600. The server starts with / as its working directory. Prefer a test vault or board and narrowly scoped credentials.
 
 One example using Bun in a separate directory you control follows. Review third-party packages before installation.
 
@@ -123,10 +125,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo run --locked -- --check-plugin
 ```
 
-## Verification scope
+## Verification
 
-On x86-64 Linux with Rustup, Elan, Git and Bubblewrap, run `bash verification/check.sh` from the repository root. It downloads pinned toolchains and Google Anneal, checks the captured Rust permission predicate against its Lean specification and writes `target/receipt.json`.
-
-The proof covers the Rust function `may_dispatch` in `verification/gate.rs`. Across all 16 Boolean combinations it terminates and grants permission exactly when the bot is primary, the action is approved, the model is local and manual control is inactive.
-
-The proof assumes faithful compiler capture and Anneal's experimental MIR semantics. It does not prove the origin of the inputs, the behavior of callers, SSH cancellation, third-party tools, model output, plugin isolation or whole-application security. The application crate forbids unsafe Rust. Dependencies and operating system services have their own trust boundaries.
+Run `bash verification/security.sh` on x86-64 Linux to check the application and the proofs. See [SECURITY.md](SECURITY.md) for prerequisites, exact properties, known limitations and upgrade guidance. The workflow in [.github/workflows/security.yml](.github/workflows/security.yml) runs these checks on pushes to main and on pull requests.
