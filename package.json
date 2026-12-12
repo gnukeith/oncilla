@@ -1,0 +1,11 @@
+{
+  "name": "oncilla-plugins",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run plugins/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": { "@types/bun": "^1.3", "typescript": "^6" }
+}
