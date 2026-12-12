@@ -143,7 +143,7 @@ impl Oncilla {
 }
 #[cfg(test)]
 mod tests {
-    use super::{thumbnail, Cursor, Result};
+    use super::{Cursor, Result, thumbnail};
     #[test]
     fn raster_only_and_metadata_free() -> Result<()> {
         assert!(thumbnail(b"<svg/>").is_err());

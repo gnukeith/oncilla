@@ -112,6 +112,7 @@ impl Mode {
 struct Oncilla {
     db: Store,
     suggestions: Vec<plugins::Suggestion>,
+    loading: bool,
     menu: bool,
     alert: Option<String>,
     bots: Vec<Bot>,
@@ -172,6 +173,7 @@ impl Oncilla {
             scroll: ScrollHandle::new(),
             db,
             suggestions: vec![],
+            loading: false,
             menu: false,
             alert: None,
             bots,
@@ -185,10 +187,16 @@ impl Oncilla {
         app
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.suggestions.clear();
         let job = cx.background_spawn(async { load_starter() });
         cx.spawn(async move |view, cx| {
             let result = job.await;
             let _ = view.update(cx, |s, cx| {
+                s.loading = false;
                 match result {
                     Ok(items) => s.suggestions = items,
                     Err(e) => s.alert = Some(format!("Extension disabled · {e}")),
@@ -674,6 +682,7 @@ fn load_starter() -> anyhow::Result<Vec<plugins::Suggestion>> {
 }
 fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("--plugin-isolate") => return plugins::sandbox::isolate(),
         Some("--plugin-worker") => return plugins::worker(),
         Some("--check-plugin") => {
             println!("Loaded {} suggestions", load_starter()?.len());

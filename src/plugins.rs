@@ -11,10 +11,10 @@ use rquickjs::{CatchResultExt as _, CaughtError, Context as JsContext, Runtime, 
 use serde::{Deserialize, Serialize};
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
-const MAX_OUTPUT_BYTES: usize = 512 * 1024;
-const MAX_SUGGESTIONS: usize = 128;
-const MAX_LABEL_BYTES: usize = 256;
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
+const MAX_OUTPUT_BYTES: usize = 48 * 1024;
+const MAX_SUGGESTIONS: usize = 12;
+const MAX_LABEL_BYTES: usize = 64;
+const MAX_PROMPT_BYTES: usize = 512;
 const MAX_ERROR_CHARS: usize = 512;
 
 const JS_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
@@ -59,6 +59,22 @@ pub fn load(source: &str) -> Result<Vec<Suggestion>> {
 /// Reads untrusted JS source from stdin, evaluates it in a bounded QuickJS runtime with
 /// no host capabilities, and writes validated JSON suggestions to stdout.
 pub fn worker() -> Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    for (resource, bound) in [
+        (Resource::As, 384 << 20),
+        (Resource::Nofile, 16),
+        (Resource::Nproc, 0),
+        (Resource::Core, 0),
+        (Resource::Cpu, 2),
+    ] {
+        setrlimit(
+            resource,
+            Rlimit {
+                current: Some(bound),
+                maximum: Some(bound),
+            },
+        )?;
+    }
     let mut raw = Vec::new();
     io::stdin()
         .lock()
@@ -138,7 +154,7 @@ fn parse_and_validate_output(bytes: &[u8]) -> Result<Vec<Suggestion>> {
                 MAX_PROMPT_BYTES
             );
         }
-        if item.prompt.chars().any(is_disallowed_prompt_char) {
+        if item.prompt.chars().any(is_disallowed_label_char) {
             bail!("suggestion {idx}: prompt contains disallowed control character");
         }
 
@@ -153,10 +169,6 @@ fn parse_and_validate_output(bytes: &[u8]) -> Result<Vec<Suggestion>> {
 
 fn is_disallowed_label_char(c: char) -> bool {
     c.is_control() || is_bidi_control(c)
-}
-
-fn is_disallowed_prompt_char(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || is_bidi_control(c)
 }
 
 fn is_bidi_control(c: char) -> bool {
@@ -268,7 +280,7 @@ fn eval_in_quickjs_with_timeout(source: &str, timeout: Duration) -> Result<Vec<S
 }
 
 #[cfg(target_os = "linux")]
-mod sandbox {
+pub(crate) mod sandbox {
     use std::fs;
     use std::io::{self, Read as _, Write as _};
     use std::path::Path;
@@ -291,8 +303,26 @@ mod sandbox {
         let exe = std::env::current_exe().context("failed to resolve current executable path")?;
         let exe =
             fs::canonicalize(&exe).context("failed to canonicalize current executable path")?;
-        let cmd = build_bwrap_command(&exe, &[WORKER_ARG])?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("--plugin-isolate")
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         run_bounded_command(cmd, source_bytes, HOST_TIMEOUT)
+    }
+
+    // Close inherited descriptors in a single-threaded child, without changing GPUI’s descriptors.
+    pub(crate) fn isolate() -> Result<()> {
+        use std::os::unix::process::CommandExt;
+        let exe = std::env::current_exe()?.canonicalize()?;
+        let mut cmd = build_bwrap_command(&exe, &[WORKER_ARG])?;
+        cmd.stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        close_fds::set_fds_cloexec(3, &[]);
+        Err(cmd.exec().into())
     }
 
     pub(super) fn build_bwrap_command(exe: &Path, worker_args: &[&str]) -> Result<Command> {
@@ -557,7 +587,7 @@ mod tests {
                 const m = new Map([["k", "Draft"]]);
                 const re = /ok/i;
                 const ok = re.test("OK") && Number.isFinite(Date.now());
-                return [{ label: m.get("k"), prompt: ok ? "Line 1\nLine 2\t!" : "no" }];
+                return [{ label: m.get("k"), prompt: ok ? "Draft a message" : "no" }];
             })();"#,
             WORKER_TIMEOUT,
         )
@@ -566,7 +596,7 @@ mod tests {
             iife,
             vec![Suggestion {
                 label: "Draft".to_string(),
-                prompt: "Line 1\nLine 2\t!".to_string(),
+                prompt: "Draft a message".to_string(),
             }]
         );
 
@@ -583,6 +613,7 @@ mod tests {
             r#"({ label: "a", prompt: "b" })"#,
             r#"({ toJSON() { return [{ label: "a", prompt: "b" }]; } })"#,
             "[null]",
+            r#"[{label:"Suggest", prompt:"OK\nhidden"}]"#,
             r#"[{ label: "a" }]"#,
             r#"[{ prompt: "b" }]"#,
             r#"[{ label: 123, prompt: "b" }]"#,
