@@ -62,7 +62,7 @@ pub fn apply(index: u32, cx: &mut App) {
     let p = PALETTES.get(index as usize).copied().unwrap_or(PALETTES[0]);
     CURRENT.set(p);
     let theme = Theme::global_mut(cx);
-    theme.window_border = rgb(p.bg).into();
+    theme.window_border = transparent_black();
     theme.background = rgb(p.bg).into();
     theme.foreground = rgb(p.text).into();
     theme.muted_foreground = rgb(p.soft).into();

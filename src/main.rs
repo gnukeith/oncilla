@@ -32,6 +32,15 @@ use gpui_kit::{
 use store::{Bot, Store};
 mod theme;
 use theme::palette;
+// GPUI Kit installs its resize frame and shadow through the root plugin.
+fn content_size(w: &Window) -> Size<Pixels> {
+    let bounds = w.viewport_size();
+    let inset = component::window_paddings(w);
+    size(
+        bounds.width - inset.left - inset.right,
+        bounds.height - inset.top - inset.bottom,
+    )
+}
 fn row() -> Div {
     div().flex().items_center()
 }
@@ -268,7 +277,7 @@ impl Oncilla {
         .detach();
     }
     fn toggle_sidebar(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.is_some() && w.viewport_size().width < px(980.) {
+        if self.panel.is_some() && content_size(w).width < px(980.) {
             self.tools.discard_review();
             self.panel = None;
             self.sidebar = true;
@@ -379,6 +388,7 @@ impl Oncilla {
     }
     fn window_controls() -> Div {
         row()
+            .occlude()
             .child(
                 button("minimize")
                     .px_0()
@@ -432,6 +442,7 @@ impl Oncilla {
                 |d| {
                     d.child(
                         button("expand")
+                            .occlude()
                             .child(icon(I::PanelLeft, 18.))
                             .on_click(cx.listener(Self::toggle_sidebar)),
                     )
@@ -439,6 +450,7 @@ impl Oncilla {
             ))
             .child(
                 button("activity")
+                    .occlude()
                     .h(px(39.))
                     .bg(rgb(palette().tile))
                     .rounded_full()
@@ -496,6 +508,10 @@ impl Oncilla {
                     .justify_end()
                     .child(
                         button("new")
+                            .tooltip(|w, cx| {
+                                component::tooltip::Tooltip::new("New chat").build(w, cx)
+                            })
+                            .occlude()
                             .on_click(cx.listener(|s, _, w, cx| s.open_chat(None, w, cx)))
                             .text_color(rgb(palette().soft))
                             .child(icon(I::SquarePen, 18.)),
@@ -520,6 +536,9 @@ impl Oncilla {
                     .gap_1()
                     .child(
                         button("attach")
+                            .tooltip(|w, cx| {
+                                component::tooltip::Tooltip::new("Attach image").build(w, cx)
+                            })
                             .w(px(35.))
                             .px_0()
                             .text_color(rgb(palette().soft))
@@ -554,6 +573,9 @@ impl Oncilla {
                     )
                     .child(
                         button("skills")
+                            .tooltip(|w, cx| {
+                                component::tooltip::Tooltip::new("Skills").build(w, cx)
+                            })
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Skills, w, cx)))
                             .w(px(35.))
                             .px_0()
@@ -562,6 +584,7 @@ impl Oncilla {
                     )
                     .child(
                         button("modes")
+                            .tooltip(|w, cx| component::tooltip::Tooltip::new("Modes").build(w, cx))
                             .rounded_full()
                             .h(px(34.))
                             .px_2()
@@ -570,7 +593,9 @@ impl Oncilla {
                                 d.text_color(rgb(palette().accent)).bg(rgb(palette().line))
                             })
                             .child(icon(self.mode.image(), 16.))
-                            .when(self.mode != Mode::Chat, |d| d.child(self.mode.title()))
+                            .when(self.mode != Mode::Chat && self.panel.is_none(), |d| {
+                                d.child(self.mode.title())
+                            })
                             .child(icon(I::ChevronDown, 13.))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.menu = !s.menu;
@@ -949,7 +974,7 @@ impl Render for Oncilla {
             && !window.is_fullscreen();
         let dialog = self.panel.filter(|p| p.settings());
         let side = self.panel.filter(|p| !p.settings());
-        let workspace = row()
+        row()
             .relative()
             .size_full()
             .bg(rgb(palette().bg))
@@ -965,7 +990,7 @@ impl Render for Oncilla {
                 }))
             })
             .when(
-                self.sidebar && (side.is_none() || window.viewport_size().width >= px(980.)),
+                self.sidebar && (side.is_none() || content_size(window).width >= px(980.)),
                 |d| d.child(self.nav(cx)),
             )
             .child(
@@ -973,20 +998,11 @@ impl Render for Oncilla {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(
-                        window.viewport_size().width,
-                        controls && side.is_none(),
-                        cx,
-                    ))
+                    .child(self.header(content_size(window).width, controls && side.is_none(), cx))
                     .child(self.chat(window, cx).min_h_0()),
             )
             .when_some(side, |d, p| d.child(self.panel_view(p, controls, cx)))
-            .when_some(dialog, |d, p| d.child(self.settings_view(p, window, cx)));
-        div().size_full().bg(rgb(palette().bg)).child(
-            component::window_border()
-                .shadow_size(px(0.))
-                .child(workspace),
-        )
+            .when_some(dialog, |d, p| d.child(self.settings_view(p, window, cx)))
     }
 }
 fn load_starter() -> anyhow::Result<Vec<plugins::Suggestion>> {
@@ -1032,6 +1048,7 @@ fn main() -> anyhow::Result<()> {
             gpui_kit::open_window(
                 WindowOptions {
                     window_decorations: Some(WindowDecorations::Client),
+                    window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: None,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(700.), px(540.))),

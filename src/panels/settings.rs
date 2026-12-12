@@ -91,7 +91,7 @@ impl Oncilla {
     pub(crate) fn settings_view(&self, p: Panel, w: &Window, cx: &mut Context<Self>) -> Div {
         let create = self.edit.id == 0;
         let saving = self.editor().saving;
-        let narrow = w.viewport_size().width < px(840.);
+        let narrow = content_size(w).width < px(840.);
         let nav =
             col()
                 .w(px(if narrow { 168. } else { 207. }))
@@ -265,8 +265,8 @@ impl Oncilla {
                     .rounded(px(20.))
                     .shadow_xl()
                     .bg(rgb(palette().bg))
-                    .w((w.viewport_size().width - px(44.)).min(px(900.)))
-                    .h((w.viewport_size().height - px(64.)).min(px(670.)))
+                    .w((content_size(w).width - px(44.)).min(px(900.)))
+                    .h((content_size(w).height - px(64.)).min(px(670.)))
                     .child(nav)
                     .child(body)
                     .when(saving, |d| {
@@ -463,39 +463,87 @@ impl Oncilla {
     }
     pub(super) fn model_panel(&self, cx: &mut Context<Self>) -> Div {
         let e = self.editor();
-        col().gap_4().child(label("OpenAI-compatible connection"))
-            .child(group().p_1().child(row().gap_1().children([(false,"Local"),(true,"Hosted")].into_iter().map(|(hosted,name)|
-                choice(name,self.edit.hosted==hosted).on_click(cx.listener(move|s,_,w,cx|{
-                    if s.edit.hosted==hosted {return}
-                    s.edit.hosted=hosted;
-                    let url=if s.edit.id!=0&&hosted==s.bot().hosted {s.bot().endpoint.clone()}else{providers::default_url(hosted)};
-                    s.editor().endpoint.update(cx,|i,cx|i.set_value(url,w,cx));
-                    s.editor().model_key.update(cx,|i,cx|i.set_value("",w,cx));
-                    cx.notify()
-                }))))))
-            .child(col().gap_2().child(field("Endpoint URL",&e.endpoint)).child(hint(if self.edit.hosted {
-                "Use the full HTTPS chat completions URL. This provider receives your messages, bot instructions and matching context."
-            }else{"Use the full HTTP chat completions URL on 127.0.0.1 or [::1]."})))
-            .child(field("Model ID",&e.model))
-            .child(self.key_input(false,cx))
+        let modes = [(false, "Local"), (true, "Hosted")].map(|(hosted, name)| {
+            choice(name, self.edit.hosted == hosted).on_click(cx.listener(move |s, _, w, cx| {
+                if s.edit.hosted == hosted {
+                    return;
+                }
+                s.edit.hosted = hosted;
+                let url = if s.edit.id != 0 && hosted == s.bot().hosted {
+                    s.bot().endpoint.clone()
+                } else {
+                    providers::default_url(hosted)
+                };
+                s.editor()
+                    .endpoint
+                    .update(cx, |i, cx| i.set_value(url, w, cx));
+                s.editor()
+                    .model_key
+                    .update(cx, |i, cx| i.set_value("", w, cx));
+                cx.notify()
+            }))
+        });
+        let help = if self.edit.hosted {
+            "Use the full HTTPS chat completions URL. This provider receives your messages, bot instructions and matching context."
+        } else {
+            "Use the full HTTP chat completions URL on 127.0.0.1 or [::1]."
+        };
+        col()
+            .gap_4()
+            .child(label("OpenAI-compatible connection"))
+            .child(group().p_1().child(row().gap_1().children(modes)))
+            .child(
+                col()
+                    .gap_2()
+                    .child(field("Endpoint URL", &e.endpoint))
+                    .child(hint(help)),
+            )
+            .child(field("Model ID", &e.model))
+            .child(self.key_input(false, cx))
     }
     pub(super) fn web_panel(&self, cx: &mut Context<Self>) -> Div {
-        col().gap_4().child(label("Search provider"))
-            .child(group().p_1().child(row().gap_1().children(std::iter::once(None).chain(Provider::ALL.map(Some)).map(|provider|
-                choice(provider.map_or("Off",Provider::name),self.edit.web()==provider)
-                .on_click(cx.listener(move|s,_,w,cx|{
-                    if s.edit.web()==provider {return}
-                    s.edit.search=provider.is_some();
-                    if let Some(provider)=provider {
-                        s.edit.provider=provider;
-                        s.edit.search_key=if s.edit.id!=0 && s.bot().provider==provider {s.bot().search_key.clone()}else{None};
+        let providers = std::iter::once(None)
+            .chain(Provider::ALL.map(Some))
+            .map(|provider| {
+                choice(
+                    provider.map_or("Off", Provider::name),
+                    self.edit.web() == provider,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.edit.web() == provider {
+                        return;
                     }
-                    s.editor().search_key.update(cx,|i,cx|i.set_value("",w,cx));
+                    s.edit.search = provider.is_some();
+                    if let Some(provider) = provider {
+                        s.edit.provider = provider;
+                        s.edit.search_key = if s.edit.id != 0 && s.bot().provider == provider {
+                            s.bot().search_key.clone()
+                        } else {
+                            None
+                        };
+                    }
+                    s.editor()
+                        .search_key
+                        .update(cx, |i, cx| i.set_value("", w, cx));
                     cx.notify();
-                }))))))
-            .when_some(self.edit.web(),|d,provider| d.child(hint(format!("{} automatically receives up to 32 words or 300 characters from each question, including scheduled tasks. Deep research sends three queries.",provider.name())))
-                .child(self.key_input(true,cx)))
-            .when(!self.edit.search,|d|d.child(hint("Choose a provider to turn on automatic web search and Deep research.")))
+                }))
+            });
+        let mut page = col()
+            .gap_4()
+            .child(label("Search provider"))
+            .child(group().p_1().child(row().gap_1().children(providers)));
+        if let Some(provider) = self.edit.web() {
+            let message = format!(
+                "{} automatically receives up to 32 words or 300 characters from each question, including scheduled tasks. Deep research sends three queries.",
+                provider.name()
+            );
+            page = page.child(hint(message)).child(self.key_input(true, cx));
+        } else {
+            page = page.child(hint(
+                "Choose a provider to turn on automatic web search and Deep research.",
+            ));
+        }
+        page
     }
 }
 
@@ -546,17 +594,31 @@ impl Oncilla {
             let result = providers::save_keys(&mut bot, keys).await;
             (result, bot)
         });
-        cx.spawn_in(w,async move|view,cx|{
-            let (result,bot)=job.await;
-            let cleanup=bot.clone();
-            let saved=cx.update(|w,cx|view.update(cx,|s,cx|{
-                s.editor.as_mut().unwrap().saving=false;
-                let result=result.map_err(|_|anyhow::anyhow!("Could not save the API key. Unlock your desktop keyring and try again."))
-                    .and_then(|()|s.commit_profile(bot,w,cx));
-                if let Err(err)=result {s.alert=Some(err.to_string());cx.notify();false}else{true}
-            })).ok().and_then(Result::ok).unwrap_or(false);
-            if !saved {let _=providers::remove_replaced(cleanup,original).await;}
-        }).detach();
+        cx.spawn_in(w, async move |view, cx| {
+            let (result, bot) = job.await;
+            let cleanup = bot.clone();
+            let saved = cx.update(|w, cx| {
+                view.update(cx, |s, cx| {
+                    let Some(editor) = s.editor.as_mut() else {
+                        return false;
+                    };
+                    editor.saving = false;
+                    let result = result.map_err(|_| anyhow::anyhow!(
+                        "Could not save the API key. Unlock your desktop keyring and try again."
+                    )).and_then(|()| s.commit_profile(bot, w, cx));
+                    if let Err(err) = result {
+                        s.alert = Some(err.to_string());
+                        cx.notify();
+                        return false;
+                    }
+                    true
+                })
+            });
+            if !matches!(saved, Ok(Ok(true))) {
+                let _ = providers::remove_replaced(cleanup, original).await;
+            }
+        })
+        .detach();
         cx.notify();
         Ok(())
     }
