@@ -724,3 +724,53 @@ fn main() -> anyhow::Result<()> {
         });
     Ok(())
 }
+
+#[cfg(test)]
+mod ui_tests {
+    use super::{Oncilla, Panel, Store};
+    use gpui_kit::{AppContext, TestAppContext, base};
+    #[gpui_kit::test]
+    fn picture_selection_and_receipt_privacy(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let chat = db.send(1, None, "private question").unwrap();
+        db.dm(1, chat, 2, "handoff", "2").unwrap();
+        db.dm(1, chat, 2, "dm", "private reply").unwrap();
+        let bots = db.bots().unwrap();
+        let mut view = None;
+        let window = cx.add_window(|w, cx| {
+            let app = cx.new(|cx| Oncilla::new(db, bots, w, cx));
+            view = Some(app.clone());
+            base::Root::new(app, w, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            view.update(cx, |s, cx| {
+                assert!(!s.dev && s.panel.is_none());
+                s.home(1, w, cx);
+                assert_eq!(s.messages.len(), 1);
+                assert_eq!(s.messages[0].kind, "received");
+                assert_eq!(s.messages[0].body.as_ref(), "1");
+                s.show(Panel::Profile, w, cx);
+                s.choose_photo(cx);
+            })
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.png");
+        image::RgbaImage::new(50, 80).save(&path).unwrap();
+        cx.simulate_path_prompt_response(move |opts| {
+            assert!(opts.files && !opts.multiple);
+            Some(vec![path])
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            view.update(cx, |s, _| {
+                assert!(s.edit.photo.is_some());
+                s.db.save(&s.edit).unwrap();
+                let bots = s.db.bots().unwrap();
+                assert!(bots[0].photo.is_none() && bots[1].photo.is_some());
+            })
+        });
+    }
+}

@@ -80,7 +80,7 @@ impl Store {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         Self::init(Connection::open_with_flags(path, flags)?)
     }
-    fn init(db: Connection) -> Result<Self> {
+    pub(super) fn init(db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_millis(100))?;
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
  BEGIN IMMEDIATE;
