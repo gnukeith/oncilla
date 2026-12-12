@@ -335,7 +335,7 @@ impl Oncilla {
                     .child("Settings"),
             )
     }
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    fn header(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let bot = &self.bots[self.active];
         row()
             .h(px(70.))
@@ -356,7 +356,7 @@ impl Oncilla {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .max_w(px(160.))
+                            .max_w(px(if narrow { 74. } else { 160. }))
                             .truncate()
                             .child(bot.name.clone()),
                     )
@@ -580,22 +580,35 @@ impl Oncilla {
                             let target = entry.body.parse::<i64>().ok();
                             let mut status = row().w_full().justify_center();
                             if let Some(peer) = self.bots.iter().find(|b| Some(b.id) == target) {
+                                let received = entry.kind == "received";
+                                let description = if received {
+                                    format!("Message received from {}", peer.name)
+                                } else {
+                                    format!("{} DM’d {}", bot.name, peer.name)
+                                };
                                 status = status.child(
                                     button(("handoff", entry.id as usize))
                                         .rounded_full()
+                                        .max_w_full()
                                         .bg(rgb(TILE))
-                                        .px_3()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(0xc9cbd0))
                                         .child(peer.avatar(21.))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(rgb(0xc9cbd0))
-                                                .child(if entry.kind == "received" {
-                                                    format!("Message received from {}", peer.name)
-                                                } else {
-                                                    format!("{} DM’d {}", bot.name, peer.name)
-                                                }),
-                                        )
+                                        .when(!received, |d| {
+                                            d.child(
+                                                div().min_w_0().truncate().child(bot.name.clone()),
+                                            )
+                                        })
+                                        .child(div().flex_shrink_0().child(if received {
+                                            "Message received from"
+                                        } else {
+                                            "DM’d"
+                                        }))
+                                        .child(div().min_w_0().truncate().child(peer.name.clone()))
+                                        .tooltip(move |w, cx| {
+                                            component::tooltip::Tooltip::new(description.clone())
+                                                .build(w, cx)
+                                        })
                                         .child(icon(I::ChevronRight, 13.).text_color(rgb(SOFT)))
                                         .on_click(cx.listener(|s, _, w, cx| {
                                             s.show(Panel::Activity, w, cx)
@@ -620,16 +633,21 @@ impl Oncilla {
                                     .child(
                                         row()
                                             .gap_2()
-                                            .child(div().font_weight(FontWeight::MEDIUM).child(
-                                                if user {
-                                                    "You".to_string()
-                                                } else {
-                                                    bot.name.clone()
-                                                },
-                                            ))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(if user {
+                                                        "You".to_string()
+                                                    } else {
+                                                        bot.name.clone()
+                                                    }),
+                                            )
                                             .when(self.times, |d| {
                                                 d.child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .text_size(px(11.))
                                                         .text_color(rgb(SOFT))
                                                         .child(entry.stamp.clone()),
@@ -694,6 +712,7 @@ impl Oncilla {
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::MEDIUM)
+                                                .truncate()
                                                 .child(bot.name.clone()),
                                         )
                                         .child(body),
@@ -742,7 +761,13 @@ impl Oncilla {
                         .when_some(self.peer, |d, i| {
                             d.child(
                                 button("cancel-peer")
-                                    .child(format!("Ask {}", self.bots[i].name))
+                                    .max_w_full()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(format!("Ask {}", self.bots[i].name)),
+                                    )
                                     .child(icon(I::X, 14.))
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.peer = None;
@@ -781,7 +806,10 @@ impl Render for Oncilla {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(cx))
+                    .child(self.header(
+                        self.panel.is_some() && window.viewport_size().width < px(1060.),
+                        cx,
+                    ))
                     .child(self.chat(window, cx).min_h_0()),
             )
             .when_some(self.panel, |d, p| d.child(self.panel_view(p, cx)))

@@ -375,31 +375,36 @@ impl Oncilla {
             .child(Self::save_button(Panel::Schedule, "Schedule", cx))
     }
     fn delegate_panel(&self, cx: &mut Context<Self>) -> Div {
-        let id = self.bot().id;
+        let bot = self.bot();
+        let mut peers = self
+            .bots
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.id != bot.id && b.hosted == bot.hosted)
+            .peekable();
+        if peers.peek().is_none() {
+            return hint("Add another bot with the same provider setting to share a question.");
+        }
         col()
             .gap_2()
             .child(hint(
                 "Share only the next question. Both bots keep a record in Activity.",
             ))
-            .children(
-                self.bots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| b.id != id && b.hosted == self.bot().hosted)
-                    .map(|(ix, b)| {
-                        button(("peer", ix))
-                            .justify_start()
-                            .child(b.avatar(24.))
-                            .child(b.name.clone())
-                            .child(fill())
-                            .child(hint(if b.hosted { "Hosted" } else { "Local" }))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.peer = Some(ix);
-                                s.panel = None;
-                                cx.notify()
-                            }))
-                    }),
-            )
+            .children(peers.map(|(ix, b)| {
+                button(("peer", ix))
+                    .h_auto()
+                    .min_h(px(36.))
+                    .py_1()
+                    .justify_start()
+                    .child(b.avatar(24.))
+                    .child(div().flex_1().min_w_0().child(b.name.clone()))
+                    .child(hint(if b.hosted { "Hosted" } else { "Local" }).flex_shrink_0())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.peer = Some(ix);
+                        s.panel = None;
+                        cx.notify()
+                    }))
+            }))
     }
     fn memory_panel(&self, cx: &mut Context<Self>) -> Div {
         col()
