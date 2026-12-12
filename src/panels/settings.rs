@@ -24,7 +24,11 @@ impl Editor {
         let name = field("Bot name", &bot.name, false);
         let model = field("Model ID", &bot.model, false);
         let rules = field("How should this bot respond?", &bot.rules, false);
-        let endpoint = field("Full chat completions URL", &bot.endpoint, false);
+        let endpoint = field(
+            "Base URL ending in /v1 or full chat completions URL",
+            &bot.endpoint,
+            false,
+        );
         let model_key = field("Optional bearer token", "", true);
         let search_key = field("Enter your search API key", "", true);
         cx.subscribe_in(&endpoint, w, |s, _, event, w, cx| {
@@ -484,9 +488,9 @@ impl Oncilla {
             }))
         });
         let help = if self.edit.hosted {
-            "Use the full HTTPS chat completions URL. This provider receives your messages, bot instructions and matching context."
+            "Use an HTTPS /v1 or chat completions URL. This provider receives your messages, bot instructions and matching context."
         } else {
-            "Use the full HTTP chat completions URL on 127.0.0.1 or [::1]."
+            "Use an HTTP /v1 or chat completions URL on 127.0.0.1 or [::1]."
         };
         col()
             .gap_4()

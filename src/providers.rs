@@ -42,7 +42,7 @@ pub fn endpoint(raw: &str, hosted: bool) -> Result<Url> {
         raw.len() <= 2048 && !raw.contains(['\\', ' ', '\n', '\r', '\t']),
         "Enter a valid chat completions URL."
     );
-    let url = Url::parse(raw).context("Enter a full chat completions URL.")?;
+    let mut url = Url::parse(raw).context("Enter a full chat completions URL.")?;
     ensure!(
         url.username().is_empty()
             && url.password().is_none()
@@ -60,6 +60,9 @@ pub fn endpoint(raw: &str, hosted: bool) -> Result<Url> {
             url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")),
             "Local models require HTTP on 127.0.0.1 or [::1]."
         );
+    }
+    if matches!(url.path(), "/v1" | "/v1/") {
+        url.set_path("/v1/chat/completions");
     }
     Ok(url)
 }
@@ -162,6 +165,23 @@ pub async fn remove_replaced(old: Bot, new: Bot) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_version_root_and_complete_urls() {
+        for path in ["/v1", "/v1/", "/v1/chat/completions"] {
+            let url = endpoint(&format!("http://127.0.0.1:8080{path}"), false).unwrap();
+            assert_eq!(url.as_str(), "http://127.0.0.1:8080/v1/chat/completions");
+        }
+        assert_eq!(
+            endpoint("https://api.example.org/v1", true).unwrap().path(),
+            "/v1/chat/completions"
+        );
+        assert_eq!(
+            endpoint("https://api.example.org/custom", true)
+                .unwrap()
+                .path(),
+            "/custom"
+        );
+    }
     #[test]
     fn hosted_endpoints_and_key_scope() {
         for raw in [
