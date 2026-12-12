@@ -1,4 +1,5 @@
 //! Trusted, explicitly configured stdio servers. A call never inherits the app's API keys.
+use crate::computer::Lease;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,7 +70,7 @@ fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-struct Client(Child, BufReader<std::process::ChildStdout>);
+struct Client(Child, BufReader<std::process::ChildStdout>, Option<Lease>);
 impl Drop for Client {
     fn drop(&mut self) {
         // Closing stdin asks a stdio server to exit. timeout forwards TERM to its group.
@@ -79,6 +80,9 @@ impl Drop for Client {
             rustix::process::Signal::TERM,
         );
         let _ = self.0.wait();
+        if let Some(lease) = &self.2 {
+            lease.unwatch();
+        }
     }
 }
 impl Client {
@@ -128,7 +132,8 @@ impl Client {
     }
 }
 impl Server {
-    fn connect(&self) -> Result<Client> {
+    fn connect(&self, lease: &Lease) -> Result<Client> {
+        ensure!(!lease.cancelled(), "Cancelled.");
         let mut child = Command::new("/usr/bin/timeout")
             .args(["-k", "2", "30"])
             .arg(&self.command)
@@ -143,7 +148,9 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()?;
         let output = BufReader::new(child.stdout.take().context("Missing MCP output")?);
-        let mut client = Client(child, output);
+        let mut client = Client(child, output, None);
+        lease.watch(&client.0)?;
+        client.2 = Some(lease.clone());
         let handshake = client.request(
             1,
             "initialize",
@@ -162,8 +169,8 @@ impl Server {
         client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
         Ok(client)
     }
-    pub fn tools(&self) -> Result<Vec<Tool>> {
-        let mut client = self.connect()?;
+    pub fn tools(&self, lease: &Lease) -> Result<Vec<Tool>> {
+        let mut client = self.connect(lease)?;
         let mut params = json!({});
         let mut tools = Vec::new();
         for id in 2..10 {
@@ -190,10 +197,11 @@ impl Server {
     pub fn call(&self, name: &str, args: &Value, lease: &crate::computer::Lease) -> Result<String> {
         ensure!(valid_name(name) && args.is_object(), "Invalid MCP call");
         lease.check_mcp()?;
-        let mut client = self.connect()?;
+        let mut client = self.connect(lease)?;
         // Takeover during initialization must prevent the tool invocation.
         lease.claim_mcp()?;
         let result = client.request(2, "tools/call", json!({"name":name,"arguments":args}))?;
+        ensure!(!lease.cancelled(), "Tool interrupted.");
         let text = result["content"]
             .as_array()
             .into_iter()
@@ -263,7 +271,7 @@ mod tests {
         assert!(!servers.is_empty());
         let mut failed = false;
         for (name, server) in servers {
-            match server.tools() {
+            match server.tools(&Default::default()) {
                 Ok(tools) => println!(
                     "{name} · {:?}",
                     tools.iter().map(|t| &t.name).collect::<Vec<_>>()
