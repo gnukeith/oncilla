@@ -396,15 +396,28 @@ impl Oncilla {
                     .gap_2()
                     .child(bot.avatar(26.))
                     .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .max_w(px(if self.panel.is_some() && width < px(1060.) {
-                                74.
-                            } else {
-                                160.
-                            }))
-                            .truncate()
-                            .child(bot.name.clone()),
+                        col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .max_w(px(if self.panel.is_some() && width < px(1060.) {
+                                        74.
+                                    } else {
+                                        160.
+                                    }))
+                                    .truncate()
+                                    .child(bot.name.clone()),
+                            )
+                            .when(bot.hosted || bot.search, |d| {
+                                d.child(
+                                    section(match (bot.hosted, bot.search) {
+                                        (true, true) => "Hosted · Brave",
+                                        (true, false) => "Hosted",
+                                        _ => "Local · Brave",
+                                    })
+                                    .text_size(px(11.)),
+                                )
+                            }),
                     )
                     .child(
                         icon(
@@ -518,16 +531,6 @@ impl Oncilla {
                             })),
                     )
                     .child(fill())
-                    .when(self.bot().hosted || self.bot().search, |d| {
-                        d.child(
-                            section(match (self.bot().hosted, self.bot().search) {
-                                (true, true) => "Hosted · Brave",
-                                (true, false) => "Hosted",
-                                _ => "Local · Brave",
-                            })
-                            .flex_shrink_0(),
-                        )
-                    })
                     .child(
                         button("send")
                             .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))
@@ -736,7 +739,7 @@ impl Oncilla {
                                                 )
                                             }),
                                     )
-                                    .when(!entry.cards.is_empty(), |d| {
+                                    .when(entry.cards.iter().any(|c| !c.is_source()), |d| {
                                         d.child(widgets::gallery(entry.id, &entry.cards))
                                     })
                                     .when_some(entry.preview.as_ref(), |d, im| {
@@ -765,6 +768,9 @@ impl Oncilla {
                                                 entry.body.clone().into_any_element()
                                             }),
                                     )
+                                    .when(entry.cards.iter().any(widgets::Card::is_source), |d| {
+                                        d.child(widgets::sources(entry.id, &entry.cards))
+                                    })
                                     .when_some(
                                         self.metrics.get(&entry.id).filter(|_| self.dev),
                                         |d, label| {

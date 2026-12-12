@@ -694,6 +694,18 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn citations_stay_separate_from_model_markdown() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let chat = db.send(1, None, "research")?;
+        let card = crate::widgets::Card::source("https://example.org/".into());
+        db.append_cards(1, false, chat, "assistant", "Sources\n```", &[card])?;
+        let entry = db.page(1, Some(chat), None)?.0.pop().unwrap();
+        assert_eq!(entry.body.as_ref(), "Sources\n```");
+        assert!(entry.cards[0].is_source());
+        assert_eq!(entry.cards[0].url, "https://example.org/");
+        Ok(())
+    }
+    #[test]
     fn media_is_chat_only_and_cleared_with_history() -> Result<()> {
         use crate::widgets::Card;
         let mut db = Store::init(Connection::open_in_memory()?)?;

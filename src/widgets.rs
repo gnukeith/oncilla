@@ -10,6 +10,58 @@ pub struct Card {
     pub url: String,
     pub image: Option<photo::Photo>,
 }
+impl Card {
+    // Image and place cards always have a title. An empty title reserves a
+    // source link in the existing ordered card storage, outside model Markdown.
+    pub fn source(url: String) -> Self {
+        Self {
+            title: String::new(),
+            url,
+            image: None,
+        }
+    }
+    pub fn is_source(&self) -> bool {
+        self.title.is_empty() && self.image.is_none()
+    }
+}
+pub fn sources(id: i64, cards: &[Card]) -> impl IntoElement {
+    row()
+        .id(("citations", id as usize))
+        .flex_wrap()
+        .gap_1()
+        .mt_1()
+        .child(section("Brave sources"))
+        .children(
+            cards
+                .iter()
+                .filter(|c| c.is_source())
+                .enumerate()
+                .filter_map(|(i, c)| {
+                    let url = rich::safe_url(&c.url)?;
+                    let link = url.to_string();
+                    let domain = url.host_str()?.trim_start_matches("www.");
+                    Some(
+                        button(("source", i))
+                            .h(px(25.))
+                            .px_2()
+                            .rounded_full()
+                            .text_size(px(12.))
+                            .text_color(rgb(MINT))
+                            .bg(rgb(TILE))
+                            .child(
+                                div()
+                                    .max_w(px(192.))
+                                    .truncate()
+                                    .child(format!("{} · {domain}", i + 1)),
+                            )
+                            .tooltip(move |w, cx| {
+                                component::tooltip::Tooltip::new(link.clone()).build(w, cx)
+                            })
+                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                    )
+                }),
+        )
+}
 #[derive(Clone, Copy)]
 pub struct Position(f64, f64);
 impl Position {
@@ -226,7 +278,7 @@ pub fn gallery(id: i64, cards: &[Card]) -> Div {
         .children([true, false].into_iter().filter_map(|pictures| {
             let group = cards
                 .iter()
-                .filter(|c| c.image.is_some() == pictures)
+                .filter(|c| !c.is_source() && c.image.is_some() == pictures)
                 .collect::<Vec<_>>();
             if group.is_empty() {
                 return None;
