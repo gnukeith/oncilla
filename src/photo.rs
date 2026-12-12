@@ -8,7 +8,7 @@ use std::{
 };
 pub type Photo = Arc<Image>;
 
-pub fn decode(input: &[u8]) -> Result<image::DynamicImage> {
+pub fn decode(input: &[u8], budget: u64) -> Result<image::DynamicImage> {
     ensure!(
         input.len() <= 8 << 20,
         "Choose an image smaller than 8 MiB."
@@ -24,9 +24,12 @@ pub fn decode(input: &[u8]) -> Result<image::DynamicImage> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(96 << 20);
-    reader.limits(limits);
+    limits.max_alloc = Some(budget);
+    reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
+    // Match ImageReader::decode while retaining orientation metadata.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
     let orientation = decoder.orientation()?;
     let (w, h) = decoder.dimensions();
     ensure!(
@@ -38,7 +41,7 @@ pub fn decode(input: &[u8]) -> Result<image::DynamicImage> {
     Ok(source)
 }
 pub(crate) fn thumbnail(input: &[u8]) -> Result<Photo> {
-    let source = decode(input)?;
+    let source = decode(input, 96 << 20)?;
     let side = source.width().min(source.height());
     let square = source.crop_imm(
         (source.width() - side) / 2,
@@ -160,6 +163,7 @@ mod tests {
         assert!(thumbnail(b"<svg/>").is_err());
         let mut png = Cursor::new(Vec::new());
         image::RgbaImage::new(200, 100).write_to(&mut png, image::ImageFormat::Png)?;
+        assert!(super::decode(png.get_ref(), 200 * 100 * 4 - 1).is_err());
         let image = thumbnail(png.get_ref())?;
         assert_eq!(image::load_from_memory(&image.bytes)?.width(), 160);
         Ok(())
@@ -174,7 +178,7 @@ pub struct Attachment {
 }
 impl Attachment {
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let image = decode(bytes)?;
+        let image = decode(bytes, 96 << 20)?;
         let scaled = if image.width().max(image.height()) > 1600 {
             image.resize(1600, 1600, FilterType::Triangle)
         } else {

@@ -131,7 +131,7 @@ fn thumbnail(agent: &ureq::Agent, url: &url::Url) -> Result<photo::Photo> {
         .with_config()
         .limit(768 * 1024)
         .read_to_vec()?;
-    let img = photo::decode(&bytes)?;
+    let img = photo::decode(&bytes, 12 << 20)?;
     let mut out = Cursor::new(Vec::new());
     img.thumbnail(400, 300)
         .write_to(&mut out, image::ImageFormat::Jpeg)?;
