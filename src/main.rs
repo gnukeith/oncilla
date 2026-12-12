@@ -465,6 +465,7 @@ impl Oncilla {
             )
             .child(
                 button("activity")
+                    .debug_selector(|| "bot-activity".into())
                     .occlude()
                     .h(px(39.))
                     .bg(rgb(palette().tile))
@@ -1107,6 +1108,34 @@ mod ui_tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn bot_header_toggles_activity_across_the_entire_button(cx: &mut TestAppContext) {
+        use gpui_kit::{point, px};
+        cx.update(gpui_kit::init);
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let bots = db.bots().unwrap();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Oncilla::new(db, bots, w, cx));
+            app = Some(view.clone());
+            base::Root::new(view, w, cx)
+        });
+        let view = app.unwrap();
+        cx.run_until_parked();
+        for fraction in [0.16, 0.5, 0.88] {
+            for open in [true, false] {
+                let bounds = cx.debug_bounds("bot-activity").unwrap();
+                let point = point(
+                    bounds.left() + bounds.size.width * fraction,
+                    bounds.top() + px(19.),
+                );
+                cx.simulate_click(point, Default::default());
+                cx.run_until_parked();
+                cx.update(|_, cx| assert_eq!(view.read(cx).panel == Some(Panel::Activity), open));
+            }
+        }
+    }
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
     fn thinking_follows_the_chat_until_visible_text(cx: &mut TestAppContext) {
