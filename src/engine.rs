@@ -367,11 +367,7 @@ impl Turn {
     }
 }
 
-pub fn inspect(primary: bool, requested: bool) -> Result<String> {
-    ensure!(
-        gate::may_dispatch(primary, requested, true, false),
-        "Only the primary bot can inspect a computer on request."
-    );
+pub fn inspect(_permit: crate::computer::Inspection) -> Result<String> {
     let host =
         env::var("ONCILLA_VM_HOST").context("Set ONCILLA_VM_HOST to your SSH host alias.")?;
     let domain =
@@ -482,8 +478,11 @@ mod tests {
     }
     #[test]
     fn vm_authority() {
-        for (a, b) in [(false, false), (true, false), (false, true)] {
-            assert!(inspect(a, b).is_err());
+        for bits in 0..16 {
+            assert_eq!(
+                gate::may_dispatch(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0),
+                bits == 7
+            );
         }
         assert!(safe_name("dev-vm.1"));
         for s in ["", "-v", "a b", "vm\n", "vm;"] {

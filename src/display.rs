@@ -99,7 +99,7 @@ fn connect(path: PathBuf, events: Receiver<Packet>, frames: &Sender<Result<Frame
                         let pos = (row * width + x) * 4;
                         let line = &mut pixels[pos..pos + w * 4];
                         io.read_exact(line)?;
-                        for pixel in line.chunks_exact_mut(4) {
+                        for pixel in line.as_chunks_mut::<4>().0 {
                             pixel[3] = 255
                         }
                     }

@@ -276,10 +276,13 @@ impl Oncilla {
     }
     pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {
         let id = self.bot().id;
+        let Some(permit) = self.inspection() else {
+            return;
+        };
         if !self.pending.insert(id) {
             return;
         }
-        let task = cx.background_spawn(async move { engine::inspect(id == 1, true) });
+        let task = cx.background_spawn(async move { engine::inspect(permit) });
         cx.spawn(async move |view, cx| {
             let status = task.await.unwrap_or_else(|e| e.to_string());
             let _ = view.update(cx, |s, cx| {
