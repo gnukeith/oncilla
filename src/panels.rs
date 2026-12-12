@@ -169,9 +169,6 @@ impl Oncilla {
                 self.db
                     .publish(saved)
                     .map_err(|e| anyhow::anyhow!("Profile saved locally. Sharing failed · {e}"))?;
-                if p == Panel::Create {
-                    self.active = self.bots.iter().position(|b| b.id == saved).unwrap_or(0);
-                }
             }
             Panel::Memory => {
                 let text = value(0);
@@ -218,7 +215,11 @@ impl Oncilla {
             .child(label)
             .on_click(cx.listener(move |s, _, w, cx| match s.apply(p, cx) {
                 Ok(()) => match p {
-                    Panel::Create => s.home(s.active, w, cx),
+                    Panel::Create => {
+                        if let Some(ix) = s.bots.iter().position(|b| b.id == s.edit.id) {
+                            s.home(ix, w, cx);
+                        }
+                    }
                     Panel::Schedule => s.show(Panel::Activity, w, cx),
                     Panel::Memory => s.show(Panel::Memory, w, cx),
                     _ => {
@@ -482,6 +483,7 @@ impl Oncilla {
                             match s.db.clear(id, days) {
                                 Ok(()) => {
                                     s.tools = Default::default();
+                                    s.forget_drafts(w, cx);
                                     s.home(s.active, w, cx)
                                 }
                                 Err(e) => {

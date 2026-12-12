@@ -19,6 +19,13 @@ pub(super) fn stamp(at: i64) -> String {
     )
 }
 
+pub(super) struct Draft {
+    bot: i64,
+    chat: Option<i64>,
+    text: SharedString,
+    image: Option<photo::Attachment>,
+}
+
 impl Oncilla {
     pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(&self.draft, window, |s, _, e: &InputEvent, w, cx| {
@@ -80,17 +87,46 @@ impl Oncilla {
             .recent(self.bots[ix].id, None, "history")
             .map(|v| v.first().map(|r| r.id));
         match latest {
-            Ok(id) => {
-                self.active = ix;
-                self.bot_scroll.scroll_to_item(ix);
-                self.open_chat(id, w, cx)
-            }
+            Ok(id) => self.switch_chat(ix, id, w, cx),
             Err(e) => self.alert = Some(e.to_string()),
         }
     }
     pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
-        self.tools.discard_review();
+        self.switch_chat(self.active, id, w, cx);
+    }
+    pub(super) fn forget_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let bot = self.bot().id;
+        self.drafts.retain(|d| d.bot != bot);
         self.remove_attachment();
+        self.draft.update(cx, |d, cx| d.set_value("", w, cx));
+    }
+    fn switch_chat(&mut self, ix: usize, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+        self.tools.discard_review();
+        let text = self.draft.read(cx).value();
+        if !text.is_empty() || self.attachment.is_some() {
+            self.drafts.push_front(Draft {
+                bot: self.bot().id,
+                chat: self.chat_id,
+                text,
+                image: self.attachment.take(),
+            });
+        }
+        self.remove_attachment();
+        self.active = ix;
+        self.bot_scroll.scroll_to_item(ix);
+        let draft = self
+            .drafts
+            .iter()
+            .position(|d| d.bot == self.bot().id && d.chat == id)
+            .and_then(|i| self.drafts.remove(i));
+        // Keep a bounded, memory-only cache. Never restore consent to share or delegate.
+        self.drafts.truncate(8);
+        let text = draft
+            .map(|d| {
+                self.attachment = d.image;
+                d.text
+            })
+            .unwrap_or_default();
         self.reset_position();
         self.pages.clear();
         self.chat_id = id;
@@ -101,7 +137,7 @@ impl Oncilla {
         self.alert = None;
         self.panel = None;
         self.draft
-            .update(cx, |input, cx| input.set_value("", w, cx));
+            .update(cx, |input, cx| input.set_value(text, w, cx));
         self.refresh(cx);
         self.scroll.scroll_to_bottom();
     }

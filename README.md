@@ -21,6 +21,8 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, develop
 
 ## Rich replies and images
 
+Use **Shift+Enter** for a new line and **Enter** to send. Right-click a sent message to copy it. Scroll wide tables with Shift+wheel. Older messages load in pages of 60. Oncilla keeps up to eight inactive drafts with attachments in memory until you quit. Clearing history discards all drafts for that bot.
+
 Replies render in native GPUI. Use **Copy code** on a highlighted code block, copy a table as tab-separated cells, or select text and right-click to draft an explanation. Click an equation to enlarge it, copy its LaTeX or ask for an explanation. **Settings → Appearance → Animate replies** controls the spell animation while waiting for the first visible text and the fade during streaming. Turn it off for a static thinking indicator.
 
 Right-click a reply to view its source or save Markdown, LaTeX or PDF to a new file. Markdown preserves the reply text. LaTeX export supports a restricted set of math commands and escapes other content. The PDF layout simplifies formatting and renders supported display equations. Oncilla does not run a TeX engine or check whether the model's equations are true.

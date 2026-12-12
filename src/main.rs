@@ -161,6 +161,7 @@ struct Oncilla {
     scroll: ScrollHandle,
     mode: Mode,
     draft: Entity<TextareaState>,
+    drafts: std::collections::VecDeque<session::Draft>,
     bot_scroll: ScrollHandle,
     form_error: Option<String>,
 }
@@ -222,6 +223,7 @@ impl Oncilla {
 
             mode: Mode::Chat,
             draft,
+            drafts: Default::default(),
             bot_scroll: ScrollHandle::new(),
             form_error: None,
         };
@@ -502,8 +504,9 @@ impl Oncilla {
                             .child(icon(self.mode.image(), 16.))
                             .child(self.mode.title())
                             .child(icon(I::ChevronDown, 14.))
-                            .on_click(cx.listener(|s, _, _, cx| {
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.menu = !s.menu;
+                                s.draft.update(cx, |draft, cx| draft.focus(w, cx));
                                 cx.notify()
                             })),
                     )
@@ -767,6 +770,7 @@ impl Oncilla {
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.pages.pop();
                                     s.refresh(cx);
+                                    s.scroll.set_offset(Point::default());
                                     s.scroll.scroll_to_top_of_item(0);
                                 })),
                         )
@@ -960,6 +964,30 @@ fn main() -> anyhow::Result<()> {
 mod ui_tests {
     use super::{Oncilla, Panel, Store};
     use gpui_kit::{AppContext, TestAppContext, base};
+    #[gpui_kit::test]
+    fn drafts_stay_with_their_chat_and_reset_with_history(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let chat = db.send(1, None, "saved").unwrap();
+        let bots = db.bots().unwrap();
+        let (view, cx) = cx.add_window_view(|w, cx| Oncilla::new(db, bots, w, cx));
+        cx.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                s.draft
+                    .update(cx, |d, cx| d.set_value("first\nsecond", w, cx));
+                s.home(1, w, cx);
+                assert!(s.draft.read(cx).value().is_empty());
+                s.home(0, w, cx);
+                assert_eq!(s.draft.read(cx).value().as_ref(), "first\nsecond");
+                s.open_chat(None, w, cx);
+                assert!(s.draft.read(cx).value().is_empty());
+                s.forget_drafts(w, cx);
+                s.open_chat(Some(chat), w, cx);
+                assert!(s.draft.read(cx).value().is_empty());
+            })
+        });
+    }
+
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
     fn thinking_follows_the_chat_until_visible_text(cx: &mut TestAppContext) {
