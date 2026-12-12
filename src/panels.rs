@@ -397,7 +397,11 @@ impl Oncilla {
                 button(("history", thread as usize))
                     .justify_start()
                     .child(div().truncate().child(e.body.clone()))
-                    .on_click(cx.listener(move |s, _, w, cx| s.open_chat(Some(thread), w, cx)))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| {
+                            s.switch_chat(s.active, Some(thread), w, cx)
+                        }),
+                    )
             }))
     }
     fn extensions_panel(&self, cx: &mut Context<Self>) -> Div {

@@ -94,16 +94,19 @@ impl Oncilla {
             Err(e) => self.alert = Some(e.to_string()),
         }
     }
-    pub(super) fn open_chat(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
-        self.switch_chat(self.active, id, w, cx);
-    }
     pub(super) fn forget_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let bot = self.bot().id;
         self.drafts.retain(|d| d.bot != bot);
         self.remove_attachment();
         self.draft.update(cx, |d, cx| d.set_value("", w, cx));
     }
-    fn switch_chat(&mut self, ix: usize, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_chat(
+        &mut self,
+        ix: usize,
+        id: Option<i64>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tools.discard_review();
         self.stash_draft(cx);
         self.active = ix;

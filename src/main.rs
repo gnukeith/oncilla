@@ -367,20 +367,29 @@ impl Oncilla {
             )
             .child(
                 row()
+                    .w_full()
                     .flex_shrink_0()
-                    .justify_center()
-                    .gap_1()
                     .text_color(rgb(palette().soft))
                     .child(
                         button("settings")
-                            .px_3()
+                            .flex_1()
+                            .min_w_0()
+                            .px_0()
                             .child("Settings")
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Appearance, w, cx))),
                     )
-                    .child(div().w(px(1.)).h(px(14.)).bg(rgb(palette().line)))
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .flex_shrink_0()
+                            .h(px(14.))
+                            .bg(rgba((palette().text<<8)|0x15)),
+                    )
                     .child(
                         button("plugins")
-                            .px_3()
+                            .flex_1()
+                            .min_w_0()
+                            .px_0()
                             .child("Extensions")
                             .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Extensions, w, cx))),
                     ),
@@ -506,16 +515,6 @@ impl Oncilla {
                 row()
                     .flex_1()
                     .justify_end()
-                    .child(
-                        button("new")
-                            .tooltip(|w, cx| {
-                                component::tooltip::Tooltip::new("New chat").build(w, cx)
-                            })
-                            .occlude()
-                            .on_click(cx.listener(|s, _, w, cx| s.open_chat(None, w, cx)))
-                            .text_color(rgb(palette().soft))
-                            .child(icon(I::SquarePen, 18.)),
-                    )
                     .when(controls, |d| d.child(Self::window_controls())),
             )
     }
@@ -1092,10 +1091,10 @@ mod ui_tests {
                 assert!(s.draft.read(cx).value().is_empty());
                 s.home(0, w, cx);
                 assert_eq!(s.draft.read(cx).value().as_ref(), "first\nsecond");
-                s.open_chat(None, w, cx);
+                s.switch_chat(s.active, None, w, cx);
                 assert!(s.draft.read(cx).value().is_empty());
                 s.forget_drafts(w, cx);
-                s.open_chat(Some(chat), w, cx);
+                s.switch_chat(s.active, Some(chat), w, cx);
                 assert!(s.draft.read(cx).value().is_empty());
             })
         });
@@ -1125,7 +1124,7 @@ mod ui_tests {
                 app.update(cx, |s, cx| {
                     s.motion = false;
                     s.streaming.insert(chat, text.into());
-                    s.open_chat(active, w, cx);
+                    s.switch_chat(s.active, active, w, cx);
                 })
             });
             cx.run_until_parked();
