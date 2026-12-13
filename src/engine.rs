@@ -173,7 +173,7 @@ fn search(
                     .query("q", &query)
                     .query("count", "5")
                     .header("X-Subscription-Token", key)
-                    .query("safesearch", "strict");
+                    .query("safesearch", "off");
                 if let Some(position) = position {
                     let (lat, lon) = position.headers();
                     req = req.header("X-Loc-Lat", lat).header("X-Loc-Long", lon);
