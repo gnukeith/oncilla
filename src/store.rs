@@ -21,6 +21,7 @@ pub struct Bot {
     pub search: bool,
     pub endpoint: String,
     pub provider: Provider,
+    pub search_url: String,
     pub model_key: Option<String>,
     pub search_key: Option<String>,
 }
@@ -118,6 +119,7 @@ impl Store {
             ("provider", "INTEGER NOT NULL DEFAULT 0"),
             ("model_key", "TEXT"),
             ("search_key", "TEXT"),
+            ("search_url", "TEXT NOT NULL DEFAULT ''"),
             ("identity", "TEXT"),
             ("prompt", "TEXT NOT NULL DEFAULT ''"),
         ] {
@@ -133,6 +135,7 @@ impl Store {
             ("peer", "INTEGER REFERENCES bots(id)"),
             ("endpoint", "TEXT"),
             ("provider", "INTEGER"),
+            ("search_url", "TEXT"),
             ("was_hosted", "INTEGER CHECK(was_hosted IN (0,1))"),
             ("had_search", "INTEGER CHECK(had_search IN (0,1))"),
         ] {
@@ -180,7 +183,7 @@ impl Store {
         Ok(self
             .0
             .prepare(
-                "SELECT id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key FROM bots ORDER BY id",
+                "SELECT id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key,search_url FROM bots ORDER BY id",
             )?
             .query_map([], |r| {
                 Ok(Bot {
@@ -196,12 +199,19 @@ impl Store {
                     provider:*Provider::ALL.get(r.get::<_,u32>(10)? as usize).ok_or(rusqlite::Error::InvalidQuery)?,
                     model_key:r.get(11)?,
                     search_key:r.get(12)?,
+                    search_url:r.get(13)?,
                     photo:r.get::<_,Option<Vec<u8>>>(8)?.map(|bytes|std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png,bytes))),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn validate(bot: &Bot) -> Result<()> {
+        if let Some(url) = bot.custom_search_url() {
+            ensure!(
+                providers::search_endpoint(url)? == url,
+                "Check the custom search URL."
+            );
+        }
         validate_name(&bot.name)?;
         ensure!(
             !bot.model.trim().is_empty()
@@ -219,10 +229,10 @@ impl Store {
     pub fn save(&self, bot: &Bot) -> Result<i64> {
         Self::validate(bot)?;
         Ok(self.0.query_row(
-            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key,identity)
- VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+            "INSERT INTO bots(id,name,model,avatar,rules,hosted,search,prompt,photo,endpoint,provider,model_key,search_key,search_url,identity)
+ VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
  model=excluded.model,avatar=excluded.avatar,rules=excluded.rules,hosted=excluded.hosted,
- search=excluded.search,prompt=excluded.prompt,photo=excluded.photo,endpoint=excluded.endpoint,provider=excluded.provider,model_key=excluded.model_key,search_key=excluded.search_key RETURNING id",
+ search=excluded.search,prompt=excluded.prompt,photo=excluded.photo,endpoint=excluded.endpoint,provider=excluded.provider,model_key=excluded.model_key,search_key=excluded.search_key,search_url=excluded.search_url RETURNING id",
             params![
                 bot.id,
                 bot.name,
@@ -232,7 +242,7 @@ impl Store {
                 bot.hosted,
                 bot.search,
                 bot.prompt,
-                bot.photo.as_ref().map(|im| im.bytes.as_slice()),bot.endpoint,bot.provider as i64,bot.model_key,bot.search_key
+                bot.photo.as_ref().map(|im| im.bytes.as_slice()),bot.endpoint,bot.provider as i64,bot.model_key,bot.search_key,bot.search_url
             ],
             |r| r.get(0),
         )?)
@@ -466,8 +476,8 @@ impl Store {
             "Enter a task and a delay of 1–525600 minutes."
         );
         self.0.execute(
-            "INSERT INTO entries(bot,kind,body,due,was_hosted,had_search,endpoint,provider) VALUES(?,'task',?,?,?,?,?,?)",
-            params![bot.id, body, now() + minutes * 60, bot.hosted, bot.search,bot.endpoint,bot.provider as i64],
+            "INSERT INTO entries(bot,kind,body,due,was_hosted,had_search,endpoint,provider,search_url) VALUES(?,'task',?,?,?,?,?,?,?)",
+            params![bot.id, body, now() + minutes * 60, bot.hosted, bot.search,bot.endpoint,bot.provider as i64,bot.custom_search_url()],
         )?;
         Ok(())
     }
@@ -493,8 +503,8 @@ impl Store {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let policy = tx.query_row(
-            "SELECT was_hosted,had_search,endpoint IS ?4 AND (?5=0 OR provider IS ?6) FROM entries WHERE id=?1 AND bot=?2 AND kind='task' AND due<=?3",
-            params![task, bot.id, at,bot.endpoint,bot.search,bot.provider as i64],
+            "SELECT was_hosted,had_search,endpoint IS ?4 AND (?5=0 OR (provider IS ?6 AND search_url IS ?7)) FROM entries WHERE id=?1 AND bot=?2 AND kind='task' AND due<=?3",
+            params![task, bot.id, at,bot.endpoint,bot.search,bot.provider as i64,bot.custom_search_url()],
             |r| Ok((r.get::<_, Option<bool>>(0)?, r.get::<_, Option<bool>>(1)?,r.get::<_,bool>(2)?)),
         ).optional()?;
         let Some(policy) = policy else {
@@ -786,6 +796,26 @@ mod tests {
         let skipped = db.recent(1, None, "activity")?;
         assert_eq!(skipped.len(), 4);
         assert!(skipped.iter().all(|e| e.body.starts_with("Task skipped")));
+        Ok(())
+    }
+
+    #[test]
+    fn changing_custom_search_server_skips_existing_tasks() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let mut bot = db.bots()?.remove(0);
+        bot.search = true;
+        bot.provider = Provider::Custom;
+        bot.search_url = "https://one.example/search".into();
+        db.save(&bot)?;
+        let mut restored = db.bots()?.remove(0);
+        assert_eq!(restored.custom_search_url(), Some(bot.search_url.as_str()));
+        db.schedule(&restored, "private", 1)?;
+        let later = now() + 90;
+        let (task, _) = db.next(later, &Default::default())?.unwrap();
+        restored.search_url = "https://two.example/search".into();
+        db.save(&restored)?;
+        assert!(db.claim(&restored, task, later)?.is_none());
+        assert!(db.recent(bot.id, None, "history")?.is_empty());
         Ok(())
     }
 

@@ -24,6 +24,7 @@ pub(super) struct Draft {
     chat: Option<i64>,
     hosted: bool,
     search: Option<Provider>,
+    search_url: Option<String>,
     endpoint: String,
     text: SharedString,
     image: Option<photo::Attachment>,
@@ -133,6 +134,7 @@ impl Oncilla {
                 chat: self.chat_id,
                 hosted: self.bot().hosted,
                 search: self.bot().web(),
+                search_url: self.bot().custom_search_url().map(str::to_owned),
                 endpoint: self.bot().endpoint.clone(),
                 text,
                 image: self.attachment.take(),
@@ -150,7 +152,7 @@ impl Oncilla {
                     d.bot == bot.id,
                     d.chat == self.chat_id,
                     d.hosted == bot.hosted && d.endpoint == bot.endpoint,
-                    d.search == bot.web(),
+                    d.search == bot.web() && d.search_url.as_deref() == bot.custom_search_url(),
                 )
             })
             .and_then(|i| self.drafts.remove(i));
