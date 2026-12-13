@@ -9,6 +9,7 @@ pub(crate) struct Editor {
     endpoint: Field,
     model_key: Field,
     search_key: Field,
+    search_url: Field,
     saving: bool,
 }
 impl Editor {
@@ -31,6 +32,16 @@ impl Editor {
         );
         let model_key = field("Optional bearer token", "", true);
         let search_key = field("Enter your search API key", "", true);
+        let search_url = field("https://search.example.org/search", &bot.search_url, false);
+        cx.subscribe_in(&search_url, w, |s, _, event, w, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(editor) = &s.editor
+            {
+                editor.search_key.update(cx, |k, cx| k.set_value("", w, cx));
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe_in(&endpoint, w, |s, _, event, w, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(editor) = &s.editor
@@ -48,6 +59,7 @@ impl Editor {
             endpoint,
             model_key,
             search_key,
+            search_url,
             saving: false,
         }
     }
@@ -419,6 +431,8 @@ impl Oncilla {
         let e = self.editor();
         let saved = if search {
             self.edit.search_key.is_some()
+                && (self.edit.provider != Provider::Custom
+                    || e.search_url.read(cx).value().trim() == self.edit.search_url)
         } else {
             self.edit.model_key.is_some()
                 && e.endpoint.read(cx).value().trim() == self.edit.endpoint
@@ -431,7 +445,11 @@ impl Oncilla {
         col()
             .gap_2()
             .child(field(
-                "API key",
+                if search && self.edit.provider == Provider::Custom {
+                    "Bearer token (optional)"
+                } else {
+                    "API key"
+                },
                 if search { &e.search_key } else { &e.model_key },
             ))
             .child(
@@ -536,7 +554,19 @@ impl Oncilla {
             .gap_4()
             .child(label("Search provider"))
             .child(group().p_1().child(row().gap_1().children(providers)));
-        if let Some(provider) = self.edit.web() {
+        if self.edit.web() == Some(Provider::Custom) {
+            let help = "Enter a server address or full search URL. Enable JSON results in SearXNG, Whoogle or your own service.";
+            let privacy = "Your server receives lookup queries, including scheduled searches. Deep research sends three queries. Oncilla omits location headers.";
+            page = page
+                .child(
+                    col()
+                        .gap_2()
+                        .child(field("Search endpoint", &self.editor().search_url))
+                        .child(hint(help)),
+                )
+                .child(self.key_input(true, cx))
+                .child(hint(privacy));
+        } else if let Some(provider) = self.edit.web() {
             let message = format!(
                 "For web lookups, including scheduled ones, {} receives up to 32 words and 300 characters from your question. Start with “Search for” to request a lookup. Deep research sends three queries.",
                 provider.name()
@@ -567,6 +597,9 @@ impl Oncilla {
         bot.rules = value(&editor.rules);
         bot.model = value(&editor.model);
         bot.prompt = self.prompt.read(cx).value().to_string();
+        if bot.web() == Some(Provider::Custom) {
+            bot.set_search_url(&value(&editor.search_url))?;
+        }
         Store::validate(&bot)?;
         let endpoint = providers::endpoint(&value(&editor.endpoint), bot.hosted)?.to_string();
         if endpoint != bot.endpoint {
@@ -582,6 +615,7 @@ impl Oncilla {
         }
         ensure!(
             !bot.search
+                || bot.provider == Provider::Custom
                 || bot.search_key.is_some()
                 || keys[1].is_some()
                 || bot.env_key(true).is_some(),
@@ -640,7 +674,10 @@ impl Oncilla {
         let create = bot.id == 0;
         let old = self.bot().clone();
         let changed = !create
-            && (old.endpoint != bot.endpoint || old.hosted != bot.hosted || old.web() != bot.web());
+            && (old.endpoint != bot.endpoint
+                || old.hosted != bot.hosted
+                || old.web() != bot.web()
+                || old.custom_search_url() != bot.custom_search_url());
         let id = self.db.save(&bot)?;
         bot.id = id;
         if changed {

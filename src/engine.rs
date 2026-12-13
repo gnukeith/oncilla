@@ -149,6 +149,34 @@ fn source_label(index: usize, deep: bool) -> String {
     }
 }
 
+fn search_results(provider: Provider, data: &Value) -> Result<impl Iterator<Item = (&str, &str)>> {
+    let rows = match provider {
+        Provider::Brave => data.pointer("/web/results"),
+        Provider::Custom if data.is_array() => Some(data),
+        _ => data.get("results"),
+    };
+    let rows = rows
+        .and_then(Value::as_array)
+        .context("Expected a JSON results array from the search provider.")?;
+    Ok(rows.iter().filter_map(move |item| {
+        let mut link = item["url"].as_str();
+        let text = match provider {
+            Provider::Brave => item["description"].as_str(),
+            Provider::Tavily => item["content"].as_str(),
+            Provider::Exa => item["text"].as_str(),
+            Provider::Custom => {
+                link = link
+                    .or_else(|| item["href"].as_str())
+                    .or_else(|| item["link"].as_str());
+                ["content", "snippet", "description", "text", "title"]
+                    .iter()
+                    .find_map(|field| item[field].as_str().filter(|v| !v.trim().is_empty()))
+            }
+        };
+        Some((link?, text.unwrap_or_default()))
+    }))
+}
+
 fn search(
     bot: &Bot,
     agent: &ureq::Agent,
@@ -157,19 +185,43 @@ fn search(
     position: Option<Position>,
 ) -> Result<(String, Vec<Card>)> {
     let provider = bot.web().context("Search is disabled.")?;
-    let secret = bot
-        .key(true)?
-        .context("Add a search API key in Settings.")?;
-    let key = std::str::from_utf8(secret.as_bytes())?;
+    let endpoint = provider.url(&bot.search_url);
+    if provider == Provider::Custom {
+        ensure!(
+            providers::search_endpoint(endpoint)? == endpoint,
+            "Check the custom search URL in Settings."
+        );
+    }
+    let secret = bot.key(true)?;
+    let key = secret
+        .as_ref()
+        .map(|s| std::str::from_utf8(s.as_bytes()))
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(
+        provider == Provider::Custom || !key.is_empty(),
+        "Add a search API key in Settings."
+    );
     let mut sources = vec![];
     let mut evidence = String::new();
     let mut cards = vec![];
     for (index, query) in queries(text, deep).into_iter().enumerate() {
         let timeout = Some(Duration::from_secs(15));
         let mut response = match provider {
+            Provider::Custom => {
+                let mut request = agent
+                    .get(endpoint)
+                    .header("Accept", "application/json")
+                    .query("q", &query)
+                    .query("format", "json");
+                if !key.is_empty() {
+                    request = request.header("Authorization", format!("Bearer {key}"));
+                }
+                request.config().timeout_global(timeout).build().call()
+            }
             Provider::Brave => {
                 let mut req = agent
-                    .get(provider.url())
+                    .get(endpoint)
                     .query("q", &query)
                     .query("count", "5")
                     .header("X-Subscription-Token", key)
@@ -181,14 +233,14 @@ fn search(
                 req.config().timeout_global(timeout).build().call()
             }
             Provider::Tavily => agent
-                .post(provider.url())
+                .post(endpoint)
                 .header("Authorization", format!("Bearer {key}"))
                 .config()
                 .timeout_global(timeout)
                 .build()
                 .send_json(json!({"query":query,"max_results":5,"search_depth":"basic"})),
             Provider::Exa => agent
-                .post(provider.url())
+                .post(endpoint)
                 .header("x-api-key", key)
                 .config()
                 .timeout_global(timeout)
@@ -198,17 +250,23 @@ fn search(
                 ),
         }
         .with_context(|| {
-            format!(
-                "{} search failed. Check your API key and quota.",
-                provider.name()
-            )
+            if provider == Provider::Custom {
+                "Custom search failed. Check your endpoint, authentication and JSON support."
+                    .to_owned()
+            } else {
+                format!(
+                    "{} search failed. Check your API key and quota.",
+                    provider.name()
+                )
+            }
         })?;
         ensure!(response.status().is_success(), "Search request rejected.");
         let data: Value = response
             .body_mut()
             .with_config()
             .limit(2 * 1024 * 1024)
-            .read_json()?;
+            .read_json()
+            .context("Expected JSON search results. Enable JSON output on your search server.")?;
         if index == 0 && provider == Provider::Brave {
             cards = crate::widgets::collect(agent, &data);
             for place in cards.iter().filter(|c| c.image.is_none()) {
@@ -221,21 +279,7 @@ fn search(
                 ));
             }
         }
-        let (path, field) = match provider {
-            Provider::Brave => ("/web/results", "description"),
-            Provider::Tavily => ("/results", "content"),
-            Provider::Exa => ("/results", "text"),
-        };
-        for item in data
-            .pointer(path)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .take(5)
-        {
-            let Some(link) = item["url"].as_str() else {
-                continue;
-            };
+        for (link, description) in search_results(provider, &data)?.take(5) {
             if link.len() > 512
                 || crate::rich::safe_url(link).is_none()
                 || sources.iter().any(|s| s == link)
@@ -243,12 +287,7 @@ fn search(
                 continue;
             }
             sources.push(link.to_owned());
-            let snippet: String = item[field]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(750)
-                .collect();
+            let snippet: String = description.chars().take(750).collect();
             evidence.push_str(&format!(
                 "{} {link} — {snippet}\n",
                 source_label(sources.len(), deep)
@@ -649,6 +688,88 @@ pub fn tool_model(bot: &Bot, instruction: &str, question: &str, json_mode: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_search_accepts_searxng_whoogle_and_generic_results() -> Result<()> {
+        let data = json!({"results":[
+            {"url":"https://one.example/","content":"SearXNG"},
+            {"href":"https://two.example/","content":"","text":"Whoogle"},
+            {"link":"https://three.example/","snippet":"Generic"},
+            {"title":"missing URL"}
+        ]});
+        for value in [&data, &data["results"]] {
+            let rows: Vec<_> = search_results(Provider::Custom, value)?.collect();
+            assert_eq!(
+                rows,
+                [
+                    ("https://one.example/", "SearXNG"),
+                    ("https://two.example/", "Whoogle"),
+                    ("https://three.example/", "Generic")
+                ]
+            );
+        }
+        assert!(search_results(Provider::Custom, &json!({"error":"disabled"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn custom_search_sends_only_encoded_queries_and_returns_valid_sources() -> Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let mut bot = crate::Store::init(rusqlite::Connection::open_in_memory()?)?
+            .bots()?
+            .remove(0);
+        bot.search = true;
+        bot.provider = Provider::Custom;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        bot.search_url = format!("http://{}/search", listener.local_addr()?);
+        let question = "rust & cats #1";
+        let server = std::thread::spawn(move || -> Result<()> {
+            for query in queries(question, false)
+                .into_iter()
+                .chain(queries(question, true))
+            {
+                let (mut socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut lines = BufReader::new(&socket).lines();
+                let request = lines.next().unwrap()?;
+                let path = request.split_whitespace().nth(1).unwrap();
+                let url = url::Url::parse(&format!("http://localhost{path}"))?;
+                assert_eq!(url.path(), "/search");
+                assert_eq!(
+                    url.query_pairs().into_owned().collect::<Vec<_>>(),
+                    [("q".into(), query), ("format".into(), "json".into())]
+                );
+                for line in lines {
+                    let header = line?.to_ascii_lowercase();
+                    if header.is_empty() {
+                        break;
+                    }
+                    assert!(
+                        !header.starts_with("authorization:")
+                            && !header.starts_with("x-loc-")
+                            && !header.starts_with("x-subscription-token:")
+                    );
+                }
+                let body = r#"{"results":[{"href":"https://example.org/","text":"result"},{"url":"file:///invalid","content":"ignored"}]}"#;
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+        for deep in [false, true] {
+            let (evidence, cards) = search(&bot, &client(), question, deep, None)?;
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].url, "https://example.org/");
+            assert!(evidence.contains("result") && !evidence.contains("ignored"));
+        }
+        server.join().unwrap()
+    }
+
     #[test]
     fn endpoints_are_scoped() {
         for raw in [

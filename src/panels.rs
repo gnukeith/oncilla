@@ -124,6 +124,7 @@ impl Oncilla {
                     hosted: false,
                     search: false,
                     provider: Provider::Brave,
+                    search_url: String::new(),
                     endpoint: providers::default_url(false),
                     model_key: None,
                     search_key: None,

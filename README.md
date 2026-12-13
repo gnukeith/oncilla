@@ -40,7 +40,13 @@ Search links appear below the answer. Only Deep research asks the model to inclu
 
 ## Optional configuration
 
-**Settings → Web search** offers Off, Brave, Tavily and Exa. For each lookup, including scheduled ones, the provider receives up to 32 words and 300 characters from the current question. Only Brave supports image and place cards and one-time area sharing.
+**Settings → Web search** offers Off, Brave, Tavily, Exa and Custom. For each lookup, including scheduled ones, the provider receives up to 32 words and 300 characters from the current question. Only Brave supports image and place cards and one-time area sharing.
+
+To use **Custom**, enter a server address such as `http://127.0.0.1:8888` or a full endpoint such as `https://search.example.org/prefix/search`. Oncilla adds `/search` to a bare address. Use HTTPS outside the local machine. If your server requires a bearer token, enter it in the separate key field. Select **Save changes** and try “Search for lunar eclipses”.
+
+- **SearXNG** needs `json` in `search.formats` in its settings. **Whoogle** needs a version that supports JSON search responses. HTML-only pages and interactive logins are unsupported.
+- Other engines can implement the same interface. Oncilla sends a GET request with `q` and `format=json` and accepts a JSON array or a `results` array. Each result needs an HTTPS link in `url`, `href` or `link`. Snippets use the first nonempty field from `content`, `snippet`, `description`, `text` and `title`.
+- Changing the custom URL detaches the previous token. Drafts remain tied to their original destination and scheduled tasks that would switch servers are skipped.
 
 Oncilla stores keys entered in Settings in the desktop keyring. Unlock the Secret Service collection before saving a key. Each key is tied to its destination. Removing a saved key or changing its destination detaches it when you save. Oncilla uses the matching environment key when no saved key exists. Set any environment variables before launching. Keep API keys outside the repository.
 
