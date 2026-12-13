@@ -8,7 +8,7 @@ default-run = "oncilla"
 [dependencies]
 oncilla-gate = { path = "verification" }
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 tempfile = "3"
 async-channel = "2"
 ashpd = { version = "0.14.0", default-features = false, features = ["location", "async-io"] }
