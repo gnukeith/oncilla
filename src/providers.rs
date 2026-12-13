@@ -11,38 +11,34 @@ pub enum Provider {
     Brave,
     Tavily,
     Exa,
+    Custom,
 }
 impl Provider {
-    pub const ALL: [Self; 3] = [Self::Brave, Self::Tavily, Self::Exa];
+    pub const ALL: [Self; 4] = [Self::Brave, Self::Tavily, Self::Exa, Self::Custom];
     pub fn name(self) -> &'static str {
         match self {
             Self::Brave => "Brave",
             Self::Tavily => "Tavily",
             Self::Exa => "Exa",
+            Self::Custom => "Custom",
         }
     }
-    pub fn url(self) -> &'static str {
+    pub fn url(self, custom: &str) -> &str {
         match self {
             Self::Brave => "https://api.search.brave.com/res/v1/web/search",
             Self::Tavily => "https://api.tavily.com/search",
             Self::Exa => "https://api.exa.ai/search",
-        }
-    }
-    pub fn variable(self) -> &'static str {
-        match self {
-            Self::Brave => "BRAVE_SEARCH_API_KEY",
-            Self::Tavily => "TAVILY_API_KEY",
-            Self::Exa => "EXA_API_KEY",
+            Self::Custom => custom,
         }
     }
 }
 
-pub fn endpoint(raw: &str, hosted: bool) -> Result<Url> {
+fn parse_url(raw: &str) -> Result<Url> {
     ensure!(
-        raw.len() <= 2048 && !raw.contains(['\\', ' ', '\n', '\r', '\t']),
-        "Enter a valid chat completions URL."
+        raw.len() <= 2048 && !raw.contains(['\\', ' ']) && !raw.contains(char::is_control),
+        "Enter a valid endpoint URL."
     );
-    let mut url = Url::parse(raw).context("Enter a full chat completions URL.")?;
+    let url = Url::parse(raw).context("Enter a full endpoint URL.")?;
     ensure!(
         url.username().is_empty()
             && url.password().is_none()
@@ -50,6 +46,27 @@ pub fn endpoint(raw: &str, hosted: bool) -> Result<Url> {
             && url.fragment().is_none(),
         "Keep credentials, query parameters and fragments out of the URL."
     );
+    Ok(url)
+}
+
+pub fn search_endpoint(raw: &str) -> Result<String> {
+    let mut url = parse_url(raw)?;
+    if url.scheme() == "http" && url.host_str() == Some("localhost") {
+        url.set_host(Some("127.0.0.1"))?;
+    }
+    ensure!(
+        url.scheme() == "https"
+            || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))),
+        "Use HTTPS for remote search or HTTP on this device."
+    );
+    if url.path() == "/" {
+        url.set_path("/search");
+    }
+    Ok(url.into())
+}
+
+pub fn endpoint(raw: &str, hosted: bool) -> Result<Url> {
+    let mut url = parse_url(raw)?;
     if hosted {
         ensure!(
             url.scheme() == "https" && url.host().is_some(),
@@ -82,9 +99,27 @@ impl Bot {
         self.search.then_some(self.provider)
     }
 
+    pub fn set_search_url(&mut self, raw: &str) -> Result<()> {
+        let url = search_endpoint(raw)?;
+        if self.search_url != url {
+            self.search_key = None;
+            self.search_url = url;
+        }
+        Ok(())
+    }
+
+    pub fn custom_search_url(&self) -> Option<&str> {
+        (self.web() == Some(Provider::Custom)).then_some(self.search_url.as_str())
+    }
+
     pub fn env_key(&self, search: bool) -> Option<&'static str> {
         let name = if search {
-            self.web()?.variable()
+            match self.web()? {
+                Provider::Brave => "BRAVE_SEARCH_API_KEY",
+                Provider::Tavily => "TAVILY_API_KEY",
+                Provider::Exa => "EXA_API_KEY",
+                Provider::Custom => return None,
+            }
         } else if self.hosted && !self.endpoint.is_empty() && self.endpoint == default_url(true) {
             "ONCILLA_API_KEY"
         } else {
@@ -96,7 +131,7 @@ impl Bot {
     }
     pub fn key(&self, search: bool) -> Result<Option<Secret>> {
         let (id, url) = if search {
-            (&self.search_key, self.provider.url())
+            (&self.search_key, self.provider.url(&self.search_url))
         } else {
             (&self.model_key, self.endpoint.as_str())
         };
@@ -138,7 +173,7 @@ pub async fn save_keys(bot: &mut Bot, keys: [Option<Secret>; 2]) -> Result<()> {
         let Some(key) = key else { continue };
         let id = format!("{:016x}{:016x}", getrandom::u64()?, getrandom::u64()?);
         let (slot, url) = if search {
-            (&mut bot.search_key, bot.provider.url())
+            (&mut bot.search_key, bot.provider.url(&bot.search_url))
         } else {
             (&mut bot.model_key, bot.endpoint.as_str())
         };
@@ -151,7 +186,11 @@ pub async fn save_keys(bot: &mut Bot, keys: [Option<Secret>; 2]) -> Result<()> {
 pub async fn remove_replaced(old: Bot, new: Bot) -> Result<()> {
     for (before, after, url) in [
         (old.model_key, new.model_key, old.endpoint.as_str()),
-        (old.search_key, new.search_key, old.provider.url()),
+        (
+            old.search_key,
+            new.search_key,
+            old.provider.url(&old.search_url),
+        ),
     ] {
         if before != after
             && let Some(id) = before
@@ -165,6 +204,47 @@ pub async fn remove_replaced(old: Bot, new: Bot) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_search_never_inherits_another_servers_token() -> Result<()> {
+        let mut bot = crate::Store::init(rusqlite::Connection::open_in_memory()?)?
+            .bots()?
+            .remove(0);
+        bot.search = true;
+        bot.provider = Provider::Custom;
+        bot.set_search_url("https://first.example")?;
+        bot.search_key = Some("stored-key-id".into());
+        bot.set_search_url("https://first.example/search")?;
+        assert!(bot.search_key.is_some());
+        bot.set_search_url("https://second.example")?;
+        assert!(bot.search_key.is_none() && bot.env_key(true).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn custom_search_validates_and_normalizes_the_destination() -> Result<()> {
+        assert_eq!(
+            search_endpoint("http://localhost:8888")?,
+            "http://127.0.0.1:8888/search"
+        );
+        assert_eq!(
+            search_endpoint("http://[::1]:8080/")?,
+            "http://[::1]:8080/search"
+        );
+        let remote = "https://find.example.org/prefix/lookup";
+        assert_eq!(search_endpoint(remote)?, remote);
+        for url in [
+            "http://search.example.org",
+            "http://localhost.invalid",
+            "file:///search",
+            "https://user:secret@example.org",
+            "https://example.org/?key=test",
+            "https://example.org/#x",
+        ] {
+            assert!(search_endpoint(url).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn accepts_version_root_and_complete_urls() {
         for path in ["/v1", "/v1/", "/v1/chat/completions"] {
@@ -195,8 +275,8 @@ mod tests {
         }
         assert!(endpoint("https://example.com/v1/chat/completions", true).is_ok());
         assert_ne!(
-            attributes("key", Provider::Brave.url()),
-            attributes("key", Provider::Exa.url())
+            attributes("key", Provider::Brave.url("")),
+            attributes("key", Provider::Exa.url(""))
         );
         assert!(validate(&Secret::text("a\nb")).is_err());
     }

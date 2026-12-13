@@ -1103,6 +1103,15 @@ mod ui_tests {
                     s.restore_draft(w, cx);
                     assert_eq!(s.draft.read(cx).value().is_empty(), hosted || search);
                 }
+                s.bots[0].search = true;
+                s.bots[0].provider = super::Provider::Custom;
+                s.bots[0].set_search_url("https://one.example").unwrap();
+                s.stash_draft(cx);
+                s.bots[0].set_search_url("https://two.example").unwrap();
+                s.restore_draft(w, cx);
+                assert!(s.draft.read(cx).value().is_empty());
+                s.bots[0].set_search_url("https://one.example").unwrap();
+                s.restore_draft(w, cx);
                 s.home(1, w, cx);
                 assert!(s.draft.read(cx).value().is_empty());
                 s.home(0, w, cx);
