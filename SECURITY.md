@@ -34,7 +34,7 @@ These results assume correct compiler capture, Anneal's experimental pointer-fre
 
 ## Reproduce the checks
 
-Use x86-64 Linux with the native build dependencies in the README, Rustup with stable Rust, Clippy and rustfmt, Bun, Elan, Git, jq, and Bubblewrap with working unprivileged namespaces. The initial run downloads toolchains, Kani and the pinned Anneal revision.
+Use x86-64 Linux with the [native build dependencies](docs/reference.md#run-locally), Rustup with stable Rust, Clippy and rustfmt, Bun, Elan, Git, jq, and Bubblewrap with working unprivileged namespaces. The initial run downloads toolchains, Kani and the pinned Anneal revision.
 
 ```sh
 cargo install --locked cargo-audit --version 0.23.0
