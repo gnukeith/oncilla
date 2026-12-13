@@ -107,6 +107,7 @@ impl Oncilla {
         }
         self.confirm = None;
         self.menu = false;
+        self.picker = None;
         self.alert = None;
         if entering {
             let b = self.bot();
@@ -295,7 +296,7 @@ impl Oncilla {
         col()
             .gap_2()
             .child(hint(
-                "Share only the next question. Both bots keep a record in Activity.",
+                "Select a bot for advice or type “Ask <name> to research a topic, then have <name> summarize it” in chat. Activity shows each exchange.",
             ))
             .children(peers.map(|(ix, b)| {
                 button(("peer", ix))
@@ -422,16 +423,21 @@ impl Oncilla {
         col()
             .gap_2()
             .child(hint(
-                "Attach instructions to messages in this chat. Select again to remove.",
+                "Type / in chat to find a skill. Select a skill here to attach it, or select it again to remove it.",
             ))
-            .children(SKILLS.iter().enumerate().map(|(ix, (name, _))| {
+            .children(SKILLS.iter().enumerate().map(|(ix, (name, source))| {
                 button(("skill", ix))
+                    .h_auto()
+                    .py_2()
                     .justify_start()
                     .when(self.skill == Some(ix), |b| {
                         b.text_color(rgb(palette().accent))
                     })
-                    .child(*name)
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .child(col().flex_1().min_w_0().gap_1()
+                        .child(format!("/{name}"))
+                        .child(hint(skills::description(source))))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.draft.update(cx, |draft, cx| draft.focus(w, cx));
                         s.skill = if s.skill == Some(ix) { None } else { Some(ix) };
                         s.panel = None;
                         cx.notify()

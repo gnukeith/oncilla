@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Oncilla
+Comment=Native Linux chat and research workspace
+Exec=oncilla
+Icon=oncilla
+Terminal=false
+Categories=Network;Chat;
+Keywords=AI;Chat;LLM;Research;
+StartupNotify=true
+StartupWMClass=oncilla

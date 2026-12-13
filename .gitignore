@@ -1,3 +1,7 @@
 /target/
 /node_modules/
 /.env
+/.env.*
+!/.env.example
+workspace.db
+workspace.db-*

@@ -538,7 +538,7 @@ impl Oncilla {
             .child(group().p_1().child(row().gap_1().children(providers)));
         if let Some(provider) = self.edit.web() {
             let message = format!(
-                "{} automatically receives up to 32 words or 300 characters from each question, including scheduled tasks. Deep research sends three queries.",
+                "For web lookups, including scheduled ones, {} receives up to 32 words and 300 characters from your question. Start with “Search for” to request a lookup. Deep research sends three queries.",
                 provider.name()
             );
             page = page.child(hint(message)).child(self.key_input(true, cx));

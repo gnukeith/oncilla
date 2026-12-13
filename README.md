@@ -14,10 +14,15 @@ Use a recent stable Rust toolchain, a C/C++ build toolchain, pkg-config, develop
 
 ## Chat and research
 
+Drag the window by the sidebar title, the space below the bots or the empty area in the chat header.
+
 - Click the bot at the top of the chat to open **Activity**. Choose **Ask another bot** to share the next question with one other local bot or, for hosted inference, another hosted bot. The recipient uses its system prompt and rules to advise the sender.
-- The recipient's chat shows only the sender's avatar and a receipt. The instruction and reply are visible in both bots' Activity panels. Neither the receipt nor the exchange enters the recipient's normal model context. The sender uses the advice to answer your question.
-- **Modes** offers Study for guided practice and Deep research for three web searches with a synthesis of the returned snippets and source links. Oncilla does not fetch the full articles. When search is enabled, ordinary questions also trigger a search.
-- Select a bundled skill to add its instructions to the conversation. Skills do not install or grant access to tools.
+- To send a direct message, type `DM Writer and say hello` or `DM Writer: hello`. Oncilla matches the display name without regard to case and sends just the message text to the matching bot. Both bots must be local or both hosted. Scheduled tasks cannot send DMs.
+- Give bots tasks in order with `Ask Researcher to look up auroras, then have Writer write a story about them`. Oncilla uses the sending bot’s web settings for lookups. Each bot gets its own assignment and the previous bot’s task and reply. The last answer appears in the original chat. You can name up to three different recipients, all with the same local or hosted setting as the sender.
+- The recipient's chat shows only the sender's avatar and a receipt. The message and reply are visible in both bots' Activity panels. Neither the receipt nor the exchange enters the recipient's normal model context.
+- **Modes** offers Study for guided practice and Deep research for three web searches with a synthesis of the returned snippets and source links. Oncilla does not fetch the full articles. With web search enabled, Oncilla checks the wording of ordinary messages for lookup requests and topics like weather, nearby places and recent news. Start with `Search for` to request a lookup explicitly.
+- Type `/` in the composer to list skills, then type part of a name to filter. Click a skill or use **↑** and **↓** followed by **Enter** or **Tab**. **Esc** closes the picker. You can also start a message with a full command such as `/tdd` followed by a space and your question.
+- Click the book icon to browse **Skills** and their descriptions. The selected skill appears inside the message box. Click its name to remove it, or press **Backspace** or **Delete** at the start of the message with no text selected. It stays attached until you remove it, choose another skill or switch chats. Skills do not install or grant access to tools.
 - **Scheduled tasks** run once in a new conversation. Oncilla must be open to run tasks. Overdue tasks start when it reopens. A task is skipped if its inference endpoint changed, it gained search access, it would use a different search provider, or it predates destination tracking. Its text remains in Activity for manual rescheduling.
 - **Settings → General → Dev mode** is off by default. It shows time to first visible text and tokens per second when the streaming server provides timing or token counts.
 
@@ -31,18 +36,18 @@ Right-click a reply to view its source or save Markdown, LaTeX or PDF to a new f
 
 Paste an image with **Ctrl+V** in the composer or use the image button. Use a vision-capable model that accepts OpenAI-style `image_url` content. Oncilla accepts one PNG, JPEG or WebP up to 8 MiB and 24 megapixels, limits the long edge to 1600 pixels and sends a re-encoded PNG to the selected model for that turn. Hosted models receive the image when enabled. The text prompt can go to the configured search provider and a selected peer bot. The image stays out of those requests and subsequent turns. A small preview remains in local history.
 
-The header shows when hosted inference or web search is enabled. Search source links appear separately below the answer. Copying or exporting the answer includes the model text only. When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
+Search links appear below the answer. Only Deep research asks the model to include numbered citations in the text. Copying or exporting the answer includes the model text only. When Brave supplies suitable metadata, results can include up to three thumbnails from Brave's image proxy and three place links to OpenStreetMap. Model-written image URLs never trigger downloads. **Modes → Share area with Brave once** requests neighborhood-level location from the desktop portal. If granted, Oncilla rounds coordinates to two decimals and sends them to Brave for the next question, including its research queries. Cancel with **×**. Scheduled tasks never receive the location. Place names and links can reveal the area to the model and remain in the conversation.
 
 ## Optional configuration
 
-**Settings → Web search** offers Off, Brave, Tavily and Exa. Each enabled provider receives up to 32 words and 300 characters from each question, including scheduled tasks. Only Brave supports image and place cards and one-time area sharing.
+**Settings → Web search** offers Off, Brave, Tavily and Exa. For each lookup, including scheduled ones, the provider receives up to 32 words and 300 characters from the current question. Only Brave supports image and place cards and one-time area sharing.
 
 Oncilla stores keys entered in Settings in the desktop keyring. Unlock the Secret Service collection before saving a key. Each key is tied to its destination. Removing a saved key or changing its destination detaches it when you save. Oncilla uses the matching environment key when no saved key exists. Set any environment variables before launching. Keep API keys outside the repository.
 
 | Variable | Purpose |
 | --- | --- |
 | `ONCILLA_LOCAL_URL` | Initial HTTP endpoint on `127.0.0.1` or `[::1]`. |
-| `ONCILLA_HOSTED_URL`, `ONCILLA_API_KEY` | Default hosted HTTPS endpoint and optional token. The token applies only to that endpoint. Enable hosted inference per bot. The provider receives the prompt and applicable conversation, memory, skill and research context. |
+| `ONCILLA_HOSTED_URL`, `ONCILLA_API_KEY` | Default hosted HTTPS endpoint and optional token. The token applies only to that endpoint. Enable hosted inference per bot. The provider receives the prompt, the bot’s display name, names of eligible peers in interactive chat and applicable conversation, memory, skill and research context. |
 | `BRAVE_SEARCH_API_KEY` | Brave search key. |
 | `TAVILY_API_KEY`, `EXA_API_KEY` | Keys for Tavily and Exa respectively. |
 | `ONCILLA_PROFILE_DIR` | Absolute path to an existing trusted folder synced by a service you control. Saving a profile exports its name and avatar. Startup imports these files. Chats, model preferences, rules and prompts stay out of the folder. Anyone who can write to it can change bot identities. |

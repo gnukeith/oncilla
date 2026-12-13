@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141416"/>
+      <stop offset="100%" stop-color="#050506"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="58">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#b4b4be"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="url(#bg)"/>
+  <rect x="3.75" y="3.75" width="120.5" height="120.5" rx="27.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <g transform="translate(17.92 18.6) scale(1.44)">
+    <path fill="none" stroke="url(#silver)" stroke-width="4.4" stroke-linejoin="round" d="M7 34 6 9Q6 5 10 7L24 15Q32 13 40 15L54 7Q58 5 58 9L57 34Q57 47 37 56Q32 58 27 56Q7 47 7 34Z"/>
+    <path fill="url(#silver)" d="M14 29Q25 30 27 38Q16 38 14 29M50 29Q39 30 37 38Q48 38 50 29M28 43Q32 41 36 43L32 47Z"/>
+    <g stroke="url(#silver)" stroke-width="3.2" stroke-linecap="round">
+      <path d="M32 21v4M24 22l1 2M40 22l-1 2"/>
+    </g>
+  </g>
+</svg>

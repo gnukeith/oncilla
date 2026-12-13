@@ -13,7 +13,9 @@ mod plugins;
 mod providers;
 use providers::Provider;
 mod rich;
+mod routing;
 mod session;
+mod skills;
 mod stream;
 mod thinking;
 mod widgets;
@@ -49,6 +51,16 @@ fn col() -> Div {
 }
 fn fill() -> Div {
     div().flex_1()
+}
+// Keep compositor gestures out of every control's hit box.
+fn window_drag(region: Div) -> Div {
+    region.on_mouse_down(MouseButton::Left, |event, w, _| {
+        if event.click_count == 2 {
+            w.zoom_window()
+        } else {
+            w.start_window_move()
+        }
+    })
 }
 fn icon(i: I, n: f32) -> Icon {
     Icon::new(i).size(px(n))
@@ -143,6 +155,7 @@ struct Oncilla {
     suggestions: Vec<plugins::Suggestion>,
     loading: bool,
     menu: bool,
+    picker: Option<skills::Picker>,
     alert: Option<String>,
     bots: Vec<Bot>,
     active: usize,
@@ -237,6 +250,7 @@ impl Oncilla {
             suggestions: vec![],
             loading: false,
             menu: false,
+            picker: None,
             alert: None,
             bots,
             active: 0,
@@ -302,15 +316,20 @@ impl Oncilla {
                 row()
                     .px_2()
                     .h(px(74.))
-                    .gap_2()
-                    .child(mark(27.).text_color(rgb(palette().accent)))
-                    .child(
-                        div()
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Oncilla"),
-                    )
-                    .child(fill())
+                    .flex_shrink_0()
+                    .child(window_drag(
+                        row()
+                            .flex_1()
+                            .h_full()
+                            .gap_2()
+                            .child(mark(27.).text_color(rgb(palette().accent)))
+                            .child(
+                                div()
+                                    .text_size(px(19.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Oncilla"),
+                            ),
+                    ))
                     .child(
                         button("collapse")
                             .px_2()
@@ -339,7 +358,6 @@ impl Oncilla {
                     .id("bots")
                     .track_scroll(&self.bot_scroll)
                     .min_h_0()
-                    .flex_1()
                     .overflow_y_scroll()
                     .gap_1()
                     .children(self.bots.iter().enumerate().map(|(ix, bot)| {
@@ -365,6 +383,7 @@ impl Oncilla {
                             }))
                     })),
             )
+            .child(window_drag(fill().w_full()))
             .child(
                 row()
                     .w_full()
@@ -429,19 +448,7 @@ impl Oncilla {
     }
     fn header(&self, width: Pixels, controls: bool, cx: &mut Context<Self>) -> Div {
         let bot = &self.bots[self.active];
-        // Keep compositor gestures out of every control's hit box.
-        let drag_space = || {
-            fill()
-                .min_w_0()
-                .h_full()
-                .on_mouse_down(MouseButton::Left, |event, w, _| {
-                    if event.click_count == 2 {
-                        w.zoom_window()
-                    } else {
-                        w.start_window_move()
-                    }
-                })
-        };
+        let drag_space = || window_drag(fill().min_w_0().h_full());
         row()
             .h(px(60.))
             .flex_shrink_0()
@@ -474,29 +481,11 @@ impl Oncilla {
                     .gap_2()
                     .child(bot.avatar(26.))
                     .child(
-                        col()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .max_w(px(if width < px(1060.) { 74. } else { 160. }))
-                                    .truncate()
-                                    .child(bot.name.clone()),
-                            )
-                            .when(bot.hosted || bot.search, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(rgb(palette().soft))
-                                        .child(match bot.web() {
-                                            Some(provider) => format!(
-                                                "{} · {}",
-                                                if bot.hosted { "Hosted" } else { "Local" },
-                                                provider.name()
-                                            ),
-                                            None => "Hosted".into(),
-                                        })
-                                        .text_size(px(11.)),
-                                )
-                            }),
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .max_w(px(if width < px(1060.) { 74. } else { 160. }))
+                            .truncate()
+                            .child(bot.name.clone()),
                     )
                     .child(
                         icon(
@@ -543,6 +532,7 @@ impl Oncilla {
                     .gap_1()
                     .child(
                         button("attach")
+                            .flex_shrink_0()
                             .tooltip(|w, cx| {
                                 component::tooltip::Tooltip::new("Attach image").build(w, cx)
                             })
@@ -552,12 +542,14 @@ impl Oncilla {
                             .child(icon(I::Plus, 19.))
                             .on_click(cx.listener(|s, _, _, cx| s.attach(None, cx))),
                     )
+                    .when_some(self.skill, |d, ix| d.child(self.skill_chip(ix, cx)))
                     .child(
                         div()
                             .px_1()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(72.))
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menu))
+                            .map(|d| self.skill_keys(d, cx))
                             .child(
                                 Textarea::new(&self.draft)
                                     .appearance(false)
@@ -580,17 +572,31 @@ impl Oncilla {
                     )
                     .child(
                         button("skills")
+                            .flex_shrink_0()
+                            .debug_selector(|| "composer-skills".into())
                             .tooltip(|w, cx| {
                                 component::tooltip::Tooltip::new("Skills").build(w, cx)
                             })
-                            .on_click(cx.listener(|s, _, w, cx| s.show(Panel::Skills, w, cx)))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if s.panel == Some(Panel::Skills) {
+                                    s.panel = None;
+                                    s.draft.update(cx, |draft, cx| draft.focus(w, cx));
+                                    cx.notify();
+                                } else {
+                                    s.show(Panel::Skills, w, cx);
+                                }
+                            }))
                             .w(px(35.))
                             .px_0()
                             .text_color(rgb(palette().soft))
+                            .when(self.panel == Some(Panel::Skills), |d| {
+                                d.text_color(rgb(palette().accent)).bg(rgb(palette().line))
+                            })
                             .child(icon(I::BookOpen, 18.)),
                     )
                     .child(
                         button("modes")
+                            .flex_shrink_0()
                             .tooltip(|w, cx| component::tooltip::Tooltip::new("Modes").build(w, cx))
                             .rounded_full()
                             .h(px(34.))
@@ -605,6 +611,7 @@ impl Oncilla {
                             })
                             .child(icon(I::ChevronDown, 13.))
                             .on_click(cx.listener(|s, _, w, cx| {
+                                s.picker = None;
                                 s.menu = !s.menu;
                                 s.draft.update(cx, |draft, cx| draft.focus(w, cx));
                                 cx.notify()
@@ -612,6 +619,7 @@ impl Oncilla {
                     )
                     .child(
                         primary_button("send")
+                            .flex_shrink_0()
                             .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)))
                             .size(px(36.))
                             .child(icon(I::ArrowUp, 20.)),
@@ -619,7 +627,7 @@ impl Oncilla {
             )
     }
     fn dismiss_menu(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.menu {
+        if self.picker.take().is_some() || self.menu {
             self.menu = false;
             cx.notify();
         }
@@ -927,42 +935,33 @@ impl Oncilla {
                         })),
                 )
             })
-            .when(self.skill.is_some() || self.peer.is_some(), |d| {
+            .when_some(self.peer, |d, i| {
                 d.child(
-                    row()
-                        .flex_wrap()
-                        .gap_2()
-                        .when_some(self.skill, |d, i| {
-                            d.child(
-                                button("detach")
-                                    .child(SKILLS[i].0)
-                                    .child(icon(I::X, 14.))
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.skill = None;
-                                        cx.notify()
-                                    })),
-                            )
-                        })
-                        .when_some(self.peer, |d, i| {
-                            d.child(
-                                button("cancel-peer")
-                                    .max_w_full()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(format!("Ask {}", self.bots[i].name)),
-                                    )
-                                    .child(icon(I::X, 14.))
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.peer = None;
-                                        cx.notify()
-                                    })),
-                            )
-                        }),
+                    button("cancel-peer")
+                        .max_w_full()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Ask {}", self.bots[i].name)),
+                        )
+                        .child(icon(I::X, 14.))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.peer = None;
+                            cx.notify()
+                        })),
                 )
             })
-            .child(div().w_full().max_w(px(width)).child(self.composer(cx)))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(width))
+                    .child(self.composer(cx))
+                    .when_some(self.picker.as_ref(), |d, picker| {
+                        d.child(self.skill_picker(picker, cx))
+                    }),
+            )
     }
 }
 impl Render for Oncilla {
@@ -1044,6 +1043,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_app_identity("oncilla", "Oncilla");
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -1052,8 +1052,16 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+            let icon = image::load_from_memory_with_format(
+                include_bytes!("../assets/oncilla.png"),
+                image::ImageFormat::Png,
+            )
+            .ok()
+            .map(|img| std::sync::Arc::new(img.into_rgba8()));
             gpui_kit::open_window(
                 WindowOptions {
+                    app_id: Some("oncilla".into()),
+                    icon,
                     window_decorations: Some(WindowDecorations::Client),
                     window_background: WindowBackgroundAppearance::Transparent,
                     titlebar: None,
@@ -1136,6 +1144,37 @@ mod ui_tests {
             }
         }
     }
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn skills_button_toggles_without_clearing_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let bots = db.bots().unwrap();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Oncilla::new(db, bots, w, cx));
+            app = Some(view.clone());
+            base::Root::new(view, w, cx)
+        });
+        let view = app.unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.skill = Some(0);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        for expected in [Some(Panel::Skills), None] {
+            let point = cx.debug_bounds("composer-skills").unwrap().center();
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(view.read(cx).panel == expected);
+                assert_eq!(view.read(cx).skill, Some(0));
+            });
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
     fn thinking_follows_the_chat_until_visible_text(cx: &mut TestAppContext) {

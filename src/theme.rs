@@ -1,5 +1,7 @@
 use super::*;
 
+pub const SKILL: u32 = 0xe492f3;
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub name: &'static str,

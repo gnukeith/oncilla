@@ -31,10 +31,11 @@ pub(super) struct Draft {
 
 impl Oncilla {
     pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&self.draft, window, |s, _, e: &InputEvent, w, cx| {
-            if matches!(e, InputEvent::PressEnter { shift: false, .. }) {
-                s.submit(w, cx);
-            }
+        cx.subscribe_in(&self.draft, window, |s, _, e: &InputEvent, w, cx| match e {
+            InputEvent::PressEnter { shift: false, .. } => s.submit(w, cx),
+            InputEvent::Change => s.draft_changed(w, cx),
+            InputEvent::Blur if s.picker.take().is_some() => cx.notify(),
+            _ => {}
         })
         .detach();
         self.home(self.active, window, cx);
@@ -115,6 +116,7 @@ impl Oncilla {
         self.chat_id = id;
         self.mode = Mode::Chat;
         self.skill = None;
+        self.picker = None;
         self.menu = false;
         self.alert = None;
         self.panel = None;
@@ -193,6 +195,10 @@ impl Oncilla {
         cx.notify()
     }
     pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            self.pick_skill(w, cx);
+            return;
+        }
         let text = self.draft.read(cx).value();
         if self.editor.is_some() || self.decoding || self.locating {
             return;
@@ -236,21 +242,77 @@ impl Oncilla {
             !self.pending.contains(&id) && self.pending.len() < 4,
             "Wait for the current reply."
         );
-        let colleague = if scheduled {
-            None
-        } else {
-            self.peer.map(|i| self.bots[i].clone())
-        };
-        if let Some(other) = &colleague {
+        let mut peers = Vec::new();
+        if !scheduled {
+            if let Some((ix, body)) = routing::direct_message(text, &self.bots)? {
+                peers.push(engine::Peer {
+                    bot: self.bots[ix].clone(),
+                    job: engine::Job::Direct(body.to_owned()),
+                });
+            } else {
+                for (ix, task) in routing::assignments(text, &self.bots)? {
+                    peers.push(engine::Peer {
+                        bot: self.bots[ix].clone(),
+                        job: engine::Job::Task(task.to_owned()),
+                    });
+                }
+            }
+            if let Some(ix) = self.peer {
+                if peers.is_empty() {
+                    peers.push(engine::Peer {
+                        bot: self.bots[ix].clone(),
+                        job: engine::Job::Consult,
+                    });
+                } else {
+                    ensure!(
+                        peers.len() == 1 && peers[0].bot.id == self.bots[ix].id,
+                        "The named bots and the selected bot differ. Clear the selection or change the request."
+                    );
+                }
+            }
+        }
+        let direct = peers
+            .first()
+            .is_some_and(|p| matches!(p.job, engine::Job::Direct(_)));
+        if direct {
             ensure!(
-                other.id != id
-                    && other.hosted == bot.hosted
-                    && !self.pending.contains(&other.id)
-                    && self.pending.len() <= 2,
-                "This bot is unavailable. Wait or choose another bot."
+                self.attachment.is_none() && self.position.is_none(),
+                "DMs are text only. Remove the attachment or location before sending."
             );
         }
-        let mode = if scheduled { Mode::Chat } else { self.mode };
+        let mut recipients = Vec::new();
+        for peer in &peers {
+            let other = &peer.bot;
+            ensure!(
+                oncilla_gate::may_delegate(scheduled, other.id == id, bot.hosted, other.hosted),
+                "Choose a different bot with the same local or hosted setting."
+            );
+            ensure!(
+                !recipients.contains(&other.id),
+                "Give each bot one task per request."
+            );
+            ensure!(
+                !self.pending.contains(&other.id),
+                "{} is busy. Wait for the current reply.",
+                other.name
+            );
+            recipients.push(other.id);
+        }
+        ensure!(
+            self.pending.len() + recipients.len() < 4,
+            "At most four bots can work at once."
+        );
+        ensure!(
+            scheduled
+                || self.attachment.is_none()
+                || !peers.iter().any(|p| matches!(p.job, engine::Job::Task(_))),
+            "Named bot tasks are text only. Remove the image before sending."
+        );
+        let mode = if scheduled || direct {
+            Mode::Chat
+        } else {
+            self.mode
+        };
         ensure!(
             mode != Mode::Research || bot.search,
             "Enable web search in Settings for Deep research."
@@ -296,30 +358,35 @@ impl Oncilla {
             } else {
                 self.skill.map(|i| SKILLS[i].1)
             },
-            peer: colleague,
+            peer_names: self
+                .bots
+                .iter()
+                .filter(|b| oncilla_gate::may_delegate(scheduled, b.id == id, hosted, b.hosted))
+                .map(|b| b.name.clone())
+                .collect(),
+            peers,
         };
-        let peer = turn.peer.as_ref().map(|b| b.id);
         if !scheduled {
             self.pages.clear();
             self.chat_id = Some(thread);
         }
         self.pending.insert(id);
-        self.pending.extend(peer);
+        self.pending.extend(&recipients);
         // Track the wait on this conversation, independently of bot-wide tool work.
         self.streaming.insert(thread, String::new());
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
-            let result = turn.run(|kind, msg| {
-                let _ = tx.try_send((kind, msg.to_owned(), None, vec![]));
+            let result = turn.run(|peer, kind, msg| {
+                let _ = tx.try_send((peer, kind, msg.to_owned(), None, vec![]));
             });
             let _ = tx.try_send(match result {
-                Ok((reply, cards)) => ("assistant", reply.text, reply.metrics, cards),
-                Err(err) => ("error", err.to_string(), None, vec![]),
+                Ok((reply, cards)) => (None, "assistant", reply.text, reply.metrics, cards),
+                Err(err) => (None, "error", err.to_string(), None, vec![]),
             });
         })
         .detach();
         cx.spawn(async move |view, cx| {
-            while let Ok((kind, text, metrics, cards)) = rx.recv().await {
+            while let Ok((peer, kind, text, metrics, cards)) = rx.recv().await {
                 if view
                     .update(cx, |s, cx| {
                         if kind == "stream" {
@@ -366,7 +433,7 @@ impl Oncilla {
             let _ = view.update(cx, |s, cx| {
                 s.streaming.remove(&thread);
                 s.pending.remove(&id);
-                if let Some(peer) = peer {
+                for peer in recipients {
                     s.pending.remove(&peer);
                 }
                 cx.notify()
