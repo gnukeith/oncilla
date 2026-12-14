@@ -58,7 +58,7 @@ jobs:
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
       - run: bash verification/security.sh proofs
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: proof-evidence
           if-no-files-found: error
